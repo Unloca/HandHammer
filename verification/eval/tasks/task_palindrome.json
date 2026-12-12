@@ -1,0 +1,16 @@
+{
+  "id": "task_palindrome",
+  "prompt": "The CTest case task_palindrome fails. Fix the bug in src/lab.cpp so that `ctest -R task_palindrome` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "if (s[i] != s[s.size() - 1 - i])",
+      "replace": "if (s[i] == s[s.size() - 1 - i])"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_palindrome"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

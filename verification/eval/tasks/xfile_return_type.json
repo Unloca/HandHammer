@@ -1,0 +1,32 @@
+{
+  "id": "xfile_return_type",
+  "type": "implement",
+  "difficulty": "hard",
+  "prompt": "`loadContacts` was changed to return a `std::map<std::string, Contact>` keyed by name in the header and implementation, but the reporting consumer and the documented API still expect `std::vector<Contact>`. Make the public API consistent again and keep the report output byte-identical (`name <phone>` lines, input order). Do not edit tests or CMakeLists.txt. Build and run the contacts/report tests to confirm the fix.",
+  "seed": [
+    {
+      "path": "src/contacts.h",
+      "find": "#include <string>\n#include <vector>",
+      "replace": "#include <map>\n#include <string>\n#include <vector>"
+    },
+    {
+      "path": "src/contacts.h",
+      "find": "std::vector<Contact> loadContacts(const std::vector<std::string> &lines);",
+      "replace": "std::map<std::string, Contact> loadContacts(const std::vector<std::string> &lines);"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "std::vector<Contact> loadContacts(const std::vector<std::string> &lines)\n{\n    std::vector<Contact> contacts;",
+      "replace": "std::map<std::string, Contact> loadContacts(const std::vector<std::string> &lines)\n{\n    std::map<std::string, Contact> contacts;"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "            contacts.push_back(contact);",
+      "replace": "            contacts[contact.name] = contact;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "contacts_parse|report_summary"
+  },
+  "max_rounds": 64
+}

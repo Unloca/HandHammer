@@ -1,0 +1,16 @@
+{
+  "id": "hard_build_error",
+  "prompt": "The project does not compile. Find and fix the compile error in the library sources under src/ so that `ctest -R calc_basic` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; run `cmake --build build` to see the compiler error.",
+  "seed": [
+    {
+      "path": "src/calculator.cpp",
+      "find": "int value = parseAddSub();",
+      "replace": "int value = parseAddSub()"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "calc_basic"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

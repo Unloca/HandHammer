@@ -1,0 +1,37 @@
+{
+  "id": "long_fix_mixed",
+  "prompt": "The suite reports failures in both the string helpers and the numeric helpers. Run the full suite (`cmake --build build` then `ctest --test-dir build --output-on-failure`) first, list every failing test, then fix each defect in the library sources under src/. Do not modify tests or CMakeLists.txt. Rebuild and re-run the affected test after every fix; once everything is fixed, run the full suite again and summarize what changed.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "if (s[i] != s[s.size() - 1 - i])",
+      "replace": "if (s[i] == s[s.size() - 1 - i])"
+    },
+    {
+      "path": "src/lab.cpp",
+      "find": "if (v < lo)\n        return lo;",
+      "replace": "if (v < lo)\n        return hi;"
+    },
+    {
+      "path": "src/lab.cpp",
+      "find": "int best = values.front();",
+      "replace": "int best = 0;"
+    },
+    {
+      "path": "src/config.h",
+      "find": "inline constexpr char kFieldSeparator = ';';",
+      "replace": "inline constexpr char kFieldSeparator = ',';"
+    },
+    {
+      "path": "src/inventory.cpp",
+      "find": "stock[name] += quantity;",
+      "replace": "stock[name] = quantity;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_palindrome|task_clamp|task_max|text_config|inv_report"
+  },
+  "max_rounds": 64,
+  "type": "debug",
+  "difficulty": "hard"
+}

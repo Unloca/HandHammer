@@ -1,0 +1,47 @@
+{
+  "id": "long_fix_six",
+  "prompt": "Six tests are failing across different modules. Start by running the full suite (`cmake --build build` then `ctest --test-dir build --output-on-failure`) to collect all failures. Fix the library sources under src/ one failure at a time, rebuilding and re-running the affected test after each change. Do not modify tests or CMakeLists.txt. At the end, run the full suite again and report the result.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "int t = a % b;",
+      "replace": "int t = a / b;"
+    },
+    {
+      "path": "src/lab.cpp",
+      "find": "while (lo <= hi)",
+      "replace": "while (lo < hi)"
+    },
+    {
+      "path": "src/lab.cpp",
+      "find": "return sum / double(values.size());",
+      "replace": "return sum / double(values.size() + 1);"
+    },
+    {
+      "path": "src/tokenizer.cpp",
+      "find": "value = value * 10 + (expression[i] - '0');",
+      "replace": "value = value + (expression[i] - '0');"
+    },
+    {
+      "path": "src/text.cpp",
+      "find": "std::replace(result.begin(), result.end(), ' ', '-');",
+      "replace": "std::replace(result.begin(), result.end(), ' ', '_');"
+    },
+    {
+      "path": "src/text.cpp",
+      "find": "parts.push_back(current);\n            current.clear();",
+      "replace": "current.clear();"
+    },
+    {
+      "path": "src/text.cpp",
+      "find": "if (i > 0)\n            result += separator;",
+      "replace": "if (i > 1)\n            result += separator;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_gcd|task_binary_search|task_average|calc_tokenizer|text_normalize|text_roundtrip"
+  },
+  "max_rounds": 64,
+  "type": "debug",
+  "difficulty": "hard"
+}

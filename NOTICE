@@ -1,0 +1,30 @@
+HandHammer
+Copyright 2026 Ji Ang
+
+HandHammer —— 面向 Ubuntu 的原生 C++ 工程工作区与低 token 消耗的 AI 编码环境
+(A native C++ engineering workspace and token-lean AI coding environment for Ubuntu)
+作者 / Author: Ji Ang, AI Agent
+
+本产品依据 Apache License 2.0 分发，许可全文见根目录 LICENSE。
+
+依据 Apache License 2.0 第 4 条，任何再分发或以本产品为基础修改产生的衍生
+作品，都必须：
+
+  1. 保留本 NOTICE 文件，以及其中完整的版权与作者署名声明；
+  2. 不得删除、更改或隐藏作者署名 "Ji Ang" 与 "AI Agent"；
+  3. 若修改过源文件，须在修改的文件中保留显著的修改说明。
+
+This product is distributed under the Apache License, Version 2.0 (see LICENSE).
+Any redistribution or derivative work must retain this NOTICE file with the
+complete copyright and authorship statements, must not remove or alter the
+author attributions "Ji Ang" and "AI Agent", and must carry prominent
+notices stating that the files were changed.
+
+--------------------------------------------------------------------------
+第三方组件 / Third-party components
+
+  - md4c (Markdown 解析) —— third_party/md4c/，MIT 许可，版权归 Martin Mitáš 所有
+    许可全文见 third_party/md4c/LICENSE.md
+  - Qt 6 —— LGPLv3 / 商业双许可，版权归 The Qt Company Ltd. 所有
+  - libclang / libLLVM —— 最低要求 LLVM 14（运行期 libclang 与 libLLVM 必须同版本），
+    Apache License 2.0 with LLVM Exceptions，版权归 LLVM 项目所有

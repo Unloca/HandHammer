@@ -1,0 +1,22 @@
+{
+  "id": "xfile_config_constant",
+  "type": "implement",
+  "difficulty": "medium",
+  "prompt": "The shared separator constant was renamed from `config::kFieldSeparator` to `config::kFieldDelimiter` in config.h and the text helpers, but one consumer still references the old name, so the library no longer builds. Adopt the new constant name everywhere while keeping the separator value and behavior unchanged. Do not edit tests or CMakeLists.txt. Build and run the text/inventory tests to confirm the fix.",
+  "seed": [
+    {
+      "path": "src/config.h",
+      "find": "inline constexpr char kFieldSeparator = ';';",
+      "replace": "inline constexpr char kFieldDelimiter = ';';"
+    },
+    {
+      "path": "src/text.cpp",
+      "find": "return split(line, config::kFieldSeparator);",
+      "replace": "return split(line, config::kFieldDelimiter);"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "text_config|text_roundtrip|inv_report"
+  },
+  "max_rounds": 48
+}

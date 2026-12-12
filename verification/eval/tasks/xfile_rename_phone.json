@@ -1,0 +1,42 @@
+{
+  "id": "xfile_rename_phone",
+  "type": "implement",
+  "difficulty": "medium",
+  "prompt": "A phone-normalization helper was renamed to `cleanPhone` in the header, the implementation, and the reporting module, but the public API that tests and other modules expect is `canonicalPhone`. Restore one consistent public API across all source files. Do not edit tests or CMakeLists.txt. Build the project and run the contacts/report tests to confirm the fix.",
+  "seed": [
+    {
+      "path": "src/contacts.h",
+      "find": "std::string canonicalPhone(const std::string &raw);",
+      "replace": "std::string cleanPhone(const std::string &raw);"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "std::string canonicalPhone(const std::string &raw)\n{\n    std::string digits;",
+      "replace": "std::string cleanPhone(const std::string &raw)\n{\n    std::string digits;"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "return !contact.name.empty() && canonicalPhone(contact.phone).size() >= 7;",
+      "replace": "return !contact.name.empty() && cleanPhone(contact.phone).size() >= 7;"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "    contact.phone = canonicalPhone(fields[1]);",
+      "replace": "    contact.phone = cleanPhone(fields[1]);"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "    return contact.name + \" <\" + canonicalPhone(contact.phone) + \">\";",
+      "replace": "    return contact.name + \" <\" + cleanPhone(contact.phone) + \">\";"
+    },
+    {
+      "path": "src/reporting.cpp",
+      "find": "        report += contact.name + \" <\" + canonicalPhone(contact.phone) + \">\";",
+      "replace": "        report += contact.name + \" <\" + cleanPhone(contact.phone) + \">\";"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "contacts_phone|contacts_parse|contacts_format|report_summary"
+  },
+  "max_rounds": 48
+}

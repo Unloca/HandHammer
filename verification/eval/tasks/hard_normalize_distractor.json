@@ -1,0 +1,16 @@
+{
+  "id": "hard_normalize_distractor",
+  "prompt": "The CTest case text_normalize fails. Several name-normalization helpers exist in the project; find the one actually exercised by the failing test and fix the bug so that `ctest -R text_normalize` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; you may run `cmake --build build` and `ctest --test-dir build -R text_normalize --output-on-failure` to investigate.",
+  "seed": [
+    {
+      "path": "src/text.cpp",
+      "find": "std::replace(result.begin(), result.end(), ' ', '-');",
+      "replace": "std::replace(result.begin(), result.end(), ' ', '_');"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "text_normalize"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

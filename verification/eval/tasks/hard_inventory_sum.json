@@ -1,0 +1,16 @@
+{
+  "id": "hard_inventory_sum",
+  "prompt": "The CTest case inv_report fails: repeated entries for the same item are not aggregated correctly. Find and fix the bug in the library sources under src/ so that `ctest -R inv_report` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; you may run `cmake --build build` and `ctest --test-dir build -R inv_report --output-on-failure` to investigate.",
+  "seed": [
+    {
+      "path": "src/inventory.cpp",
+      "find": "stock[name] += quantity;",
+      "replace": "stock[name] = quantity;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "inv_report"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

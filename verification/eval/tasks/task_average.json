@@ -1,0 +1,16 @@
+{
+  "id": "task_average",
+  "prompt": "The CTest case task_average fails. Fix the bug in src/lab.cpp so that `ctest -R task_average` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "return sum / double(values.size());",
+      "replace": "return sum / double(values.size() + 1);"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_average"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

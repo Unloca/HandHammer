@@ -1,0 +1,16 @@
+{
+  "id": "task_vowels",
+  "prompt": "The CTest case task_vowels fails. Fix the bug in src/lab.cpp so that `ctest -R task_vowels` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "std::string(\"aeiouAEIOU\")",
+      "replace": "std::string(\"aeioAEIO\")"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_vowels"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

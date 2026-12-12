@@ -1,0 +1,16 @@
+{
+  "id": "task_reverse",
+  "prompt": "The CTest case task_reverse fails. Fix the bug in src/lab.cpp so that `ctest -R task_reverse` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "for (size_t i = 0; i < s.size() / 2; ++i)\n        std::swap(r[i], r[s.size() - 1 - i]);",
+      "replace": "for (size_t i = 0; i < s.size() / 3; ++i)\n        std::swap(r[i], r[s.size() - 1 - i]);"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_reverse"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

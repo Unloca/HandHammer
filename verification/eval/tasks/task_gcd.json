@@ -1,0 +1,16 @@
+{
+  "id": "task_gcd",
+  "prompt": "The CTest case task_gcd fails. Fix the bug in src/lab.cpp so that `ctest -R task_gcd` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "int t = a % b;",
+      "replace": "int t = a / b;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_gcd"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

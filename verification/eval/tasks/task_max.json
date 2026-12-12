@@ -1,0 +1,16 @@
+{
+  "id": "task_max",
+  "prompt": "The CTest case task_max fails. Fix the bug in src/lab.cpp so that `ctest -R task_max` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "int best = values.front();",
+      "replace": "int best = 0;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_max"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

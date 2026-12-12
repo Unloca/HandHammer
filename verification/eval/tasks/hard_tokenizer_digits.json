@@ -1,0 +1,16 @@
+{
+  "id": "hard_tokenizer_digits",
+  "prompt": "The CTest case calc_tokenizer fails: multi-digit numbers are not parsed correctly. Find and fix the bug in the library sources under src/ so that `ctest -R calc_tokenizer` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; you may run `cmake --build build` and `ctest --test-dir build -R calc_tokenizer --output-on-failure` to investigate.",
+  "seed": [
+    {
+      "path": "src/tokenizer.cpp",
+      "find": "value = value * 10 + (expression[i] - '0');",
+      "replace": "value = value + (expression[i] - '0');"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "calc_tokenizer"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

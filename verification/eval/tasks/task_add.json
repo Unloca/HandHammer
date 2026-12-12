@@ -1,0 +1,16 @@
+{
+  "id": "task_add",
+  "prompt": "The CTest case task_add fails. Fix the bug in src/lab.cpp so that `ctest -R task_add` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "return a + b;",
+      "replace": "return a - b;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_add"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

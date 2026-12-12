@@ -1,0 +1,16 @@
+{
+  "id": "task_binary_search",
+  "prompt": "The CTest case task_binary_search fails. Fix the bug in src/lab.cpp so that `ctest -R task_binary_search` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "while (lo <= hi)",
+      "replace": "while (lo < hi)"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_binary_search"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

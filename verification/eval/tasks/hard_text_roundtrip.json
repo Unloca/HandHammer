@@ -1,0 +1,21 @@
+{
+  "id": "hard_text_roundtrip",
+  "prompt": "The CTest case text_roundtrip fails: splitting and joining a delimited string does not round-trip. There may be more than one defect. Find and fix all of them in the library sources under src/ so that `ctest -R text_roundtrip` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; you may run `cmake --build build` and `ctest --test-dir build -R text_roundtrip --output-on-failure` to investigate.",
+  "seed": [
+    {
+      "path": "src/text.cpp",
+      "find": "parts.push_back(current);\n            current.clear();",
+      "replace": "current.clear();"
+    },
+    {
+      "path": "src/text.cpp",
+      "find": "if (i > 0)\n            result += separator;",
+      "replace": "if (i > 1)\n            result += separator;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "text_roundtrip"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

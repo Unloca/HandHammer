@@ -1,0 +1,16 @@
+{
+  "id": "hard_median_sort",
+  "prompt": "The CTest case stats_median fails: the median is wrong for unsorted input. Find and fix the bug in the library sources under src/ so that `ctest -R stats_median` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; you may run `cmake --build build` and `ctest --test-dir build -R stats_median --output-on-failure` to investigate.",
+  "seed": [
+    {
+      "path": "src/stats.cpp",
+      "find": "std::sort(values.begin(), values.end());",
+      "replace": "// caller guarantees sorted values"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "stats_median"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

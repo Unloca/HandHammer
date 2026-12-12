@@ -1,0 +1,55 @@
+name: index-tools-regression
+
+# 每次 push 和 PR 都跑索引工具回归；也可在 Actions 页面手动触发
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支的新提交会取消上一次未完成的运行，避免排队浪费
+concurrency:
+  group: index-tools-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            libclang-dev \
+            qt6-base-dev \
+            qt6-5compat-dev \
+            libqt6sql6-sqlite
+
+      - name: Run index tools regression
+        env:
+          # 构建目录放在 runner 临时目录，不污染工作区
+          INDEX_TOOLS_BUILD_DIR: ${{ runner.temp }}/index-tools-build
+        run: |
+          set +e
+          ./verification/index_tools/run.sh 2>&1 | tee "${RUNNER_TEMP}/index-tools.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # 步骤日志需要登录才能查看，而注解（annotation）是公开可读的，
+            # 失败时把前几条错误行和日志尾部重发成注解，方便排查。
+            {
+              grep -m 8 -E "error:|static assertion failed|CMake Error" "${RUNNER_TEMP}/index-tools.log" || tail -n 8 "${RUNNER_TEMP}/index-tools.log"
+            } | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+          fi
+          exit "$status"

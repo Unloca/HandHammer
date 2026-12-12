@@ -1,0 +1,16 @@
+{
+  "id": "task_clamp",
+  "prompt": "The CTest case task_clamp fails. Fix the bug in src/lab.cpp so that `ctest -R task_clamp` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "if (v < lo)\n        return lo;",
+      "replace": "if (v < lo)\n        return hi;"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_clamp"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

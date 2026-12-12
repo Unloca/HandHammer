@@ -1,0 +1,22 @@
+{
+  "id": "xfile_api_rename_consumer",
+  "type": "implement",
+  "difficulty": "medium",
+  "prompt": "A rename of `loadContacts` to `collectContacts` landed in the contacts header and implementation but not in the rest of the project, so the build is now broken. The public API that tests and other modules rely on is still `loadContacts`. Restore a consistent API across all source files without editing tests or CMakeLists.txt. Build and run the contacts/report tests to confirm the fix.",
+  "seed": [
+    {
+      "path": "src/contacts.h",
+      "find": "std::vector<Contact> loadContacts(const std::vector<std::string> &lines);",
+      "replace": "std::vector<Contact> collectContacts(const std::vector<std::string> &lines);"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "std::vector<Contact> loadContacts(const std::vector<std::string> &lines)",
+      "replace": "std::vector<Contact> collectContacts(const std::vector<std::string> &lines)"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "contacts_phone|contacts_parse|contacts_format|report_summary"
+  },
+  "max_rounds": 48
+}

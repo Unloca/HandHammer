@@ -1,0 +1,37 @@
+{
+  "id": "xfile_field_rename",
+  "type": "implement",
+  "difficulty": "medium",
+  "prompt": "A struct field rename (`Contact::phone` to `Contact::phoneNumber`) was applied in the header, the implementation, and the reporting module, but the test suite and the documented public contract still use `Contact::phone`. Make all source files consistent with the public field name. Do not edit tests or CMakeLists.txt. Build and run the contacts/report tests to confirm the fix.",
+  "seed": [
+    {
+      "path": "src/contacts.h",
+      "find": "    std::string phone;",
+      "replace": "    std::string phoneNumber;"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "canonicalPhone(contact.phone).size() >= 7",
+      "replace": "canonicalPhone(contact.phoneNumber).size() >= 7"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "    contact.phone = canonicalPhone(fields[1]);",
+      "replace": "    contact.phoneNumber = canonicalPhone(fields[1]);"
+    },
+    {
+      "path": "src/contacts.cpp",
+      "find": "    return contact.name + \" <\" + canonicalPhone(contact.phone) + \">\";",
+      "replace": "    return contact.name + \" <\" + canonicalPhone(contact.phoneNumber) + \">\";"
+    },
+    {
+      "path": "src/reporting.cpp",
+      "find": "        report += contact.name + \" <\" + canonicalPhone(contact.phone) + \">\";",
+      "replace": "        report += contact.name + \" <\" + canonicalPhone(contact.phoneNumber) + \">\";"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "contacts_phone|contacts_parse|contacts_format|report_summary"
+  },
+  "max_rounds": 48
+}

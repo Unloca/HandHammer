@@ -1,0 +1,16 @@
+{
+  "id": "task_fib",
+  "prompt": "The CTest case task_fib fails. Fix the bug in src/lab.cpp so that `ctest -R task_fib` passes. Do not modify tests or CMakeLists.txt.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "    return b;\n}",
+      "replace": "    return a;\n}"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_fib"
+  },
+  "type": "debug",
+  "difficulty": "easy"
+}

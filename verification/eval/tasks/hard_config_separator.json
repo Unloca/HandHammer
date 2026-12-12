@@ -1,0 +1,16 @@
+{
+  "id": "hard_config_separator",
+  "prompt": "The CTest case text_config fails: field splitting does not use the project's configured separator. Find and fix the bug in the library sources under src/ (constants may live in headers) so that `ctest -R text_config` passes. Do not modify tests or CMakeLists.txt. The build directory is already configured; you may run `cmake --build build` and `ctest --test-dir build -R text_config --output-on-failure` to investigate.",
+  "seed": [
+    {
+      "path": "src/config.h",
+      "find": "inline constexpr char kFieldSeparator = ';';",
+      "replace": "inline constexpr char kFieldSeparator = ',';"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "text_config"
+  },
+  "type": "debug",
+  "difficulty": "medium"
+}

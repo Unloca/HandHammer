@@ -1,0 +1,37 @@
+{
+  "id": "long_fix_five",
+  "prompt": "This project has several independent failing tests. Run the full suite first (`cmake --build build` then `ctest --test-dir build --output-on-failure`) to enumerate every failure, then fix them one at a time in the library sources under src/. Do not modify tests or CMakeLists.txt. After each fix, rebuild and re-run only the affected test; when all fixes are in, run the full suite once more. Report the final result.",
+  "seed": [
+    {
+      "path": "src/lab.cpp",
+      "find": "return a + b;",
+      "replace": "return a - b;"
+    },
+    {
+      "path": "src/calculator.cpp",
+      "find": "const int rhs = parseMulDiv();",
+      "replace": "const int rhs = parsePrimary();"
+    },
+    {
+      "path": "src/config.h",
+      "find": "inline constexpr char kFieldSeparator = ';';",
+      "replace": "inline constexpr char kFieldSeparator = ',';"
+    },
+    {
+      "path": "src/inventory.cpp",
+      "find": "stock[name] += quantity;",
+      "replace": "stock[name] = quantity;"
+    },
+    {
+      "path": "src/stats.cpp",
+      "find": "std::sort(values.begin(), values.end());",
+      "replace": "// caller guarantees sorted values"
+    }
+  ],
+  "oracle": {
+    "ctest_regex": "task_add|calc_precedence|text_config|inv_report|stats_median"
+  },
+  "max_rounds": 64,
+  "type": "debug",
+  "difficulty": "hard"
+}
