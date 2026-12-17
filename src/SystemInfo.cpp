@@ -14,6 +14,7 @@
 #include <QMap>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QStorageInfo>
 #include <QSysInfo>
 #include <QThread>
@@ -686,4 +687,87 @@ QJsonObject systemInfoJson(const SystemInfo &info)
     if (result.isEmpty())
         result.insert(QStringLiteral("error"), QStringLiteral("no hardware information available"));
     return result;
+}
+
+ToolEnvironment collectToolEnvironment()
+{
+    // Tool availability rarely changes: cache for 5 minutes so turns do not keep spawning processes
+    struct CacheEntry
+    {
+        qint64 stamp = 0;
+        ToolEnvironment env;
+    };
+    static CacheEntry cache;
+    constexpr qint64 kCacheTtlMs = 5 * 60 * 1000;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (cache.stamp != 0 && now - cache.stamp < kCacheTtlMs)
+        return cache.env;
+
+    ToolEnvironment env;
+    env.display = qEnvironmentVariable("DISPLAY").trimmed();
+    env.kicadCli = QStandardPaths::findExecutable(QStringLiteral("kicad-cli"));
+    if (!env.kicadCli.isEmpty())
+        env.kicadCliVersion =
+            runCommand(env.kicadCli, {QStringLiteral("--version")}, 1500, nullptr);
+    env.eeschema = QStandardPaths::findExecutable(QStringLiteral("eeschema"));
+    env.rg = QStandardPaths::findExecutable(QStringLiteral("rg"));
+    env.python3 = QStandardPaths::findExecutable(QStringLiteral("python3"));
+    if (!env.python3.isEmpty()) {
+        env.python3Version =
+            runCommand(env.python3, {QStringLiteral("--version")}, 1500, nullptr);
+        env.pcbnew = runCommand(
+            env.python3,
+            {QStringLiteral("-c"),
+             QStringLiteral("import pcbnew; print(pcbnew.GetBuildVersion())")},
+            3000, nullptr);
+    }
+
+    cache.stamp = now;
+    cache.env = env;
+    return env;
+}
+
+QString toolEnvironmentSummary(const ToolEnvironment &env)
+{
+    QStringList lines;
+    lines << QStringLiteral("Local tool environment (measured by HandHammer on this machine; "
+                            "treat as facts instead of probing by trial and error):");
+#if defined(Q_OS_LINUX)
+    if (env.display.isEmpty())
+        lines << QStringLiteral("- DISPLAY: unset. There is no X display, so GUI apps "
+                                "(eeschema, pcbnew GUI, Xvfb screenshots) cannot open a display; "
+                                "use kicad-cli for schematic/PCB export instead of the GUI");
+    else
+        lines << QStringLiteral("- DISPLAY: %1").arg(env.display);
+#endif
+    if (env.kicadCli.isEmpty()) {
+        lines << QStringLiteral("- kicad-cli: not found in PATH");
+    } else {
+        QString line = QStringLiteral("- kicad-cli: %1").arg(env.kicadCli);
+        if (!env.kicadCliVersion.isEmpty())
+            line += QStringLiteral(" (%1)").arg(env.kicadCliVersion);
+        lines << line;
+    }
+    if (!env.eeschema.isEmpty())
+        lines << QStringLiteral("- eeschema GUI: installed at %1; do not drive it interactively, "
+                                "use kicad-cli for exports")
+                     .arg(env.eeschema);
+    if (env.rg.isEmpty())
+        lines << QStringLiteral("- rg: not found in PATH; use grep or search_text with "
+                                "path/glob/limit instead");
+    else
+        lines << QStringLiteral("- rg: %1").arg(env.rg);
+    if (env.python3.isEmpty()) {
+        lines << QStringLiteral("- python3: not found in PATH");
+    } else {
+        QString line = QStringLiteral("- python3: %1").arg(env.python3);
+        if (!env.python3Version.isEmpty())
+            line += QStringLiteral(" (%1)").arg(env.python3Version);
+        lines << line;
+        if (env.pcbnew.isEmpty())
+            lines << QStringLiteral("- pcbnew Python module: not importable from python3");
+        else
+            lines << QStringLiteral("- pcbnew Python module: %1").arg(env.pcbnew);
+    }
+    return lines.join(QLatin1Char('\n'));
 }

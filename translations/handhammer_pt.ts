@@ -1401,6 +1401,10 @@ Se não tiver certeza de que a rede atual é segura, mude para uma rede confiáv
         <translation>Testes aprovados</translation>
     </message>
     <message>
+        <source>[Show %1 earlier messages (%2 earlier messages in total)](session:older)</source>
+        <translation>[Mostrar %1 mensagens anteriores (%2 mensagens anteriores no total)](session:older)</translation>
+    </message>
+    <message>
         <source>Rename session</source>
         <translation>Renomear sessão</translation>
     </message>
@@ -2336,6 +2340,10 @@ Exportado em: %2
         <translation>O comando terminou de forma anormal (código de saída %1)</translation>
     </message>
     <message>
+        <source>The traecli session ended unexpectedly</source>
+        <translation>A sessão traecli terminou inesperadamente</translation>
+    </message>
+    <message>
         <source>traecli did not finish this turn; it may have failed during a tool call</source>
         <translation>O traecli não concluiu esta rodada; pode ter falhado durante uma chamada de ferramenta</translation>
     </message>
@@ -2344,12 +2352,28 @@ Exportado em: %2
         <translation>O traecli não retornou uma resposta final (pode ser incapaz de ler arquivos porque o sandbox local não está disponível). Marque &quot;Incluir arquivo atual&quot; e tente novamente.</translation>
     </message>
     <message>
-        <source>Execution timed out (over %1 seconds accumulated outside tool execution)</source>
-        <translation>Tempo de execução esgotado (mais de %1 segundos acumulados fora da execução de ferramentas)</translation>
+        <source>Request hit a transient network/sign-in error; retrying once automatically in %1 seconds: %2</source>
+        <translation>A requisição encontrou um erro temporário de rede/login; nova tentativa automática em %1 segundos: %2</translation>
     </message>
     <message>
-        <source>Timed out (no output for over %1 s)</source>
-        <translation>Tempo limite excedido (sem saída por mais de %1 s)</translation>
+        <source>This round was interrupted by a timeout; resuming the traecli session automatically in %1 seconds (%2)</source>
+        <translation>Esta rodada foi interrompida por tempo esgotado; a sessão traecli será retomada automaticamente em %1 segundos (%2)</translation>
+    </message>
+    <message>
+        <source>Execution timed out (over %1 seconds accumulated outside tool execution; last event: %2)</source>
+        <translation>Tempo de execução esgotado (mais de %1 segundos acumulados fora da execução de ferramentas; último evento: %2)</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>Nenhum</translation>
+    </message>
+    <message>
+        <source>; already auto-resumed once, not resuming again</source>
+        <translation>; já retomado automaticamente uma vez; não será retomado novamente</translation>
+    </message>
+    <message>
+        <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round)</source>
+        <translation>Tempo de execução esgotado (sem saída por mais de %1 segundos; último evento: %2; ferramentas inacabadas: %3; %4 segundos decorridos nesta rodada)</translation>
     </message>
 </context>
 <context>
@@ -2839,6 +2863,14 @@ Após a confirmação, as alterações são gravadas no disco imediatamente e a 
     <message>
         <source>Input per round: %1 (peak %2 tokens)</source>
         <translation>Entrada por rodada: %1 (pico %2 tokens)</translation>
+    </message>
+    <message>
+        <source>Cache hit per round: %1%</source>
+        <translation>Acertos de cache por rodada: %1%</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points; history compaction likely broke the prefix cache)</source>
+        <translation> (a rodada %1 caiu %2 pontos percentuais; a compactação do histórico provavelmente quebrou o cache de prefixo)</translation>
     </message>
     <message>
         <source>Run suspended</source>

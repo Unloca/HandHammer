@@ -39,8 +39,9 @@ TokenBreakdown TokenEstimator::analyze(const QString &text) const
         else
             ++result.otherChars;
     }
-    result.tokens = ceilDiv(result.asciiChars, 4) + result.cjkChars
-                    + ceilDiv(result.otherChars, 2);
+    const qint64 base = ceilDiv(result.asciiChars, 4) + result.cjkChars
+                        + ceilDiv(result.otherChars, 2);
+    result.tokens = base > 0 ? qMax<qint64>(1, qRound64(base * m_scale)) : 0;
     return result;
 }
 

@@ -62,8 +62,10 @@ struct RunRecord
     // Tool calls that needed user confirmation (command/commit) to proceed, for
     // estimating the cost of manual interruptions.
     int privilegedCalls = 0;
-    // Per-round token detail: [{round, prompt_tokens, completion_tokens}]. prompt_tokens is
-    // the full context size of that round's request, used to find where growth starts.
+    // Per-round token detail: [{round, prompt_tokens, completion_tokens, cached_tokens,
+    // cache_hit_pct}]. prompt_tokens is the full context size of that round's request,
+    // used to find where growth starts; cache_hit_pct is that round's prefix-cache hit
+    // rate, used to find which round's compaction broke the server-side prefix cache.
     QJsonArray roundUsage;
     QJsonArray history;
     QJsonArray plan;           // structured plan: ordered step strings, kept by update_task_state

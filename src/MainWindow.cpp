@@ -877,11 +877,14 @@ MainWindow::MainWindow(QWidget *parent)
                         tr("Cost summary for this round: %1").arg(cost.join(QStringLiteral(" · "))));
 
                 QVector<qint64> perRound;
+                QVector<double> hitPct;
                 qint64 peakTokens = 0;
                 for (const QJsonValue &value : run.roundUsage) {
+                    const QJsonObject entry = value.toObject();
                     const qint64 tokens = qint64(
-                        value.toObject().value(QStringLiteral("prompt_tokens")).toDouble());
+                        entry.value(QStringLiteral("prompt_tokens")).toDouble());
                     perRound.append(tokens);
+                    hitPct.append(entry.value(QStringLiteral("cache_hit_pct")).toDouble());
                     peakTokens = qMax(peakTokens, tokens);
                 }
                 if (perRound.size() >= 2 && peakTokens > 0) {
@@ -894,6 +897,33 @@ MainWindow::MainWindow(QWidget *parent)
                     }
                     m_aiPanel->appendNotice(
                         tr("Input per round: %1 (peak %2 tokens)").arg(curve).arg(peakTokens));
+                }
+                // A drop in the per-round hit rate marks where history compaction happened:
+                // stubOldToolResults / compactOldAssistantText rewrite the middle of the
+                // history and invalidate the server-side prefix cache from the rewrite point,
+                // so the end-of-session total hit rate shows "lower" but not "since which round".
+                if (hitPct.size() >= 2) {
+                    double worstDrop = 0.0;
+                    int worstIndex = -1;
+                    for (int i = 1; i < hitPct.size(); ++i) {
+                        const double drop = hitPct.at(i - 1) - hitPct.at(i);
+                        if (drop > worstDrop) {
+                            worstDrop = drop;
+                            worstIndex = i;
+                        }
+                    }
+                    QStringList parts;
+                    for (double pct : hitPct)
+                        parts << QString::number(pct, 'f', 0);
+                    QString line = tr("Cache hit per round: %1%").arg(parts.join(QStringLiteral(" → ")));
+                    if (worstDrop >= 10.0 && worstIndex >= 0) {
+                        line += tr(" (round %1 dropped %2 percentage points; history compaction"
+                                   " likely broke the prefix cache)")
+                                    .arg(run.roundUsage.at(worstIndex).toObject()
+                                             .value(QStringLiteral("round")).toInt())
+                                    .arg(worstDrop, 0, 'f', 0);
+                    }
+                    m_aiPanel->appendNotice(line);
                 }
             }
             // A timeout or a wrap-up at a long tool batch boundary leaves a suspended snapshot: offer the resume

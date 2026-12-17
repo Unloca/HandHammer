@@ -42,6 +42,11 @@ bool isCppSource(const QString &path)
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
+bool isPythonSource(const QString &path)
+{
+    return QFileInfo(path).suffix().toLower() == QLatin1String("py");
+}
+
 QJsonArray parseErrors(const QString &diagnostics, int maxErrors)
 {
     // gcc:   path:line:col: error: message [-Wxxx]

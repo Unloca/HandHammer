@@ -3,6 +3,8 @@
 
 #include "ExternalCommandProvider.h"
 
+#include "CommandRunner.h"
+#include "SystemInfo.h"
 #include "TaskStore.h"
 
 #include <QCoreApplication>
@@ -19,6 +21,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
@@ -69,6 +72,29 @@ QStringList splitCommand(const QString &command)
     if (started || !current.isEmpty())
         parts.append(current);
     return parts;
+}
+
+// The external child's PATH may be shorter than a login shell's (missing /usr/local/bin,
+// ~/.local/bin, etc.): only append the standard directories that are missing, never override
+// the user's existing order
+QString augmentedPath(const QString &existing)
+{
+    QStringList dirs;
+    for (const QString &dir : existing.split(QLatin1Char(':'))) {
+        if (!dir.isEmpty())
+            dirs << dir;
+    }
+    const QStringList extra{
+        QStringLiteral("/usr/local/bin"),
+        QStringLiteral("/usr/bin"),
+        QStringLiteral("/bin"),
+        QDir(QDir::homePath()).filePath(QStringLiteral(".local/bin")),
+    };
+    for (const QString &dir : extra) {
+        if (!dirs.contains(dir) && QDir(dir).exists())
+            dirs << dir;
+    }
+    return dirs.join(QLatin1Char(':'));
 }
 
 // Insert the option before a trailing "-" (prompt comes from stdin) so the prompt still uses stdin
@@ -288,6 +314,69 @@ constexpr int kCancelGraceMs = 3000;
 // Cap for the synchronous wait on child death at exit; after SIGKILL this returns in ms
 constexpr int kShutdownWaitMs = 1500;
 
+// After a transient network/sign-in failure, leave a little time for the old process and
+// connections to wrap up before replaying the same request
+constexpr int kRetryDelayMs = 2000;
+
+// External event command lines may be wrapped by cd/for: judge only by the last top-level
+// command segment, so "diagnostic non-zero" exits of diff/grep/git no longer show as failed
+// in the trace. Do not scan the whole command for pgrep/which, or a compound command where
+// pgrep finds nothing first and something later really fails would be misjudged.
+QString interpretTraecliExit(const QString &command, int exitCode)
+{
+    if (exitCode == 0 || command.trimmed().isEmpty())
+        return QString();
+
+    const QStringList segments =
+        command.split(QRegularExpression(QStringLiteral("[;\\n]|&&|\\|\\|")), Qt::SkipEmptyParts);
+    const QString last = (segments.isEmpty() ? command : segments.last()).trimmed();
+    const QString base = QFileInfo(last.section(QLatin1Char(' '), 0, 0)).fileName();
+
+    // `diff ... && echo ...`: when diff reports differences echo does not run, the exit code is diff's
+    if ((base == QLatin1String("echo") || base == QLatin1String("printf")
+         || base == QLatin1String("true") || base == QLatin1String(":"))
+        && command.contains(QLatin1String("diff ")))
+        return QStringLiteral("files differ");
+
+    const QString meaning = CommandRunner::interpretExitCode(base, last, exitCode);
+    if (!meaning.isEmpty())
+        return meaning;
+    if (exitCode == 1 && (base == QLatin1String("which") || base == QLatin1String("command")))
+        return QStringLiteral("program not found (diagnostic)");
+    // A heredoc simplified into one line loses its newline: `... EOF which x` tails fall here
+    if (exitCode == 1) {
+        const int which = command.lastIndexOf(QLatin1String("which "));
+        if (which >= 0) {
+            const QString tail = command.mid(which);
+            if (!tail.contains(QLatin1Char(';')) && !tail.contains(QLatin1String("&&"))
+                && !tail.contains(QLatin1String("||")))
+                return QStringLiteral("program not found (diagnostic)");
+        }
+    }
+    if (exitCode == 1 && base == QLatin1String("pgrep"))
+        return QStringLiteral("no matching process");
+    return QString();
+}
+
+// Only "transient" errors qualify for automatic retry: sign-in checks, DNS/connection,
+// gateway timeouts, etc.
+bool isTransientNetworkError(const QString &text)
+{
+    const QString lower = text.toLower();
+    static const char *const patterns[] = {
+        "checklogin", "error sending request", "failed before model fetch",
+        "connection refused", "connection reset", "connection timed out",
+        "could not connect", "network", "temporarily unavailable",
+        "econnreset", "econnrefused", "enotfound", "timed out", "timeout",
+        " 502", " 503", " 504"
+    };
+    for (const char *pattern : patterns) {
+        if (lower.contains(QLatin1String(pattern)))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 ExternalCommandProvider::ExternalCommandProvider(QObject *parent)
@@ -383,6 +472,20 @@ QByteArray ExternalCommandProvider::encode(const QString &text) const
 }
 
 void ExternalCommandProvider::send(const AiRequest &request)
+{
+    // Automatic retry replays the same request; a new user request cancels a pending retry.
+    // While the previous request is still running, keep its m_lastRequest so it is not
+    // overwritten by the new request.
+    if (!m_proc)
+        m_lastRequest = request;
+    m_retryUsed = false;
+    m_retryPending = false;
+    m_autoResumeUsed = false;
+    m_autoResumePending = false;
+    startRequest(request);
+}
+
+void ExternalCommandProvider::startRequest(const AiRequest &request)
 {
     if (m_proc) {
         emit failed(tr("The previous request is still running"));
@@ -548,6 +651,7 @@ void ExternalCommandProvider::send(const AiRequest &request)
     m_usageEmitted = false;
     m_rolloutStartOffset = 0;
     m_rolloutStartPath.clear();
+    m_lastTraecliEvent.clear();
     m_stdoutBuffer.clear();
     m_stderrBuffer.clear();
 
@@ -568,6 +672,9 @@ void ExternalCommandProvider::send(const AiRequest &request)
         if (eq > 0)
             env.insert(item.left(eq).trimmed(), item.mid(eq + 1));
     }
+#ifdef Q_OS_UNIX
+    env.insert(QStringLiteral("PATH"), augmentedPath(env.value(QStringLiteral("PATH"))));
+#endif
     m_proc->setProcessEnvironment(env);
 
     QString workDir = m_config.workingDir.trimmed();
@@ -612,6 +719,15 @@ void ExternalCommandProvider::send(const AiRequest &request)
         QString payload;
         if (traecliMode)
             payload += traecliTurnProtocol(m_config.timeoutSec);
+        // On the first turn of a new session, write this machine's tool capabilities into the
+        // prompt: the external CLI cannot see HandHammer's system_info, so telling it about
+        // missing tools and GUI limits up front avoids repeated trial and error; resume keeps
+        // the first-turn context, so it is not sent again
+        if (!resumeTraecli) {
+            const QString envSummary = toolEnvironmentSummary(collectToolEnvironment());
+            if (!envSummary.isEmpty())
+                payload += envSummary + QStringLiteral("\n\n");
+        }
         // When resuming, the CLI already holds the full session and tool trace; re-sending the text
         // history would be billed twice, and could bring back reverted/compacted content
         if (!resumeTraecli && !request.history.isEmpty()) {
@@ -779,6 +895,11 @@ void ExternalCommandProvider::parseLine(const QByteArray &line)
 
 void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
 {
+    // An automatic retry is already scheduled: the old process may still have buffered events
+    // in flight, and they must not change this round's stats anymore
+    if (m_retryPending)
+        return;
+
     QJsonParseError error{};
     const QJsonDocument doc = QJsonDocument::fromJson(line, &error);
     if (error.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -789,6 +910,7 @@ void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
 
     const QJsonObject event = doc.object();
     const QString type = event.value(QStringLiteral("type")).toString();
+    m_lastTraecliEvent = type;
 
     // Session id: read back from the rollout after exit to fill in token usage
     if (type == QLatin1String("thread.started")) {
@@ -851,14 +973,19 @@ void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
         if (message.isEmpty())
             message = event.value(QStringLiteral("error")).toObject()
                           .value(QStringLiteral("message")).toString();
+        if (message.isEmpty())
+            message = tr("The external command reported an error");
+        if (maybeRetry(message, isTransientNetworkError(message)))
+            return;
         m_failed = true;
-        emit failed(message.isEmpty() ? tr("The external command reported an error") : message);
+        emit failed(message);
         return;
     }
 
     if (type == QLatin1String("item.started") || type == QLatin1String("item.completed")) {
         const QJsonObject item = event.value(QStringLiteral("item")).toObject();
         const QString itemType = item.value(QStringLiteral("type")).toString();
+        m_lastTraecliEvent = type + QLatin1Char('/') + itemType;
         const bool completed = type == QLatin1String("item.completed");
         // The --json event stream uses snake_case; parsing a rollout directly gives CamelCase;
         // both are accepted
@@ -986,8 +1113,14 @@ void ExternalCommandProvider::emitTraecliCommandTrace(const QJsonObject &item)
         }
     }
 
-    QString argument = target.isEmpty() ? traecliCommandText(item) : target;
-    if (argument.isEmpty())
+    // The event stream does not guarantee parsed_cmd: target may then only come from the
+    // trailing arguments of command. If still empty (typically command=["Read"] for an image
+    // read), do not pass the tool name off as a path -- leave it empty rather than writing a
+    // fake path into the history.
+    QString argument = target;
+    if (argument.isEmpty() && tool == QLatin1String("run_command"))
+        argument = traecliCommandText(item);
+    if (argument.isEmpty() && tool == QLatin1String("run_command"))
         argument = tool;
 
     QString output = item.value(QStringLiteral("aggregated_output")).toString();
@@ -1001,9 +1134,16 @@ void ExternalCommandProvider::emitTraecliCommandTrace(const QJsonObject &item)
     const bool hasExit = exitValue.isDouble();
     const int exitCode = hasExit ? exitValue.toInt() : 0;
     const QString status = item.value(QStringLiteral("status")).toString();
+    // diff/grep/git express "differences exist / no match" with the exit code rather than a
+    // tool failure: share the same interpretation as the built-in run_command so the UI does
+    // not flag a diagnostic exit as failed
+    const QString interpretation = (tool == QLatin1String("run_command") && hasExit)
+        ? interpretTraecliExit(argument, exitCode)
+        : QString();
+    const bool expectedNonzero = !interpretation.isEmpty();
     const bool ok = status != QLatin1String("failed")
         && status != QLatin1String("errored")
-        && (!hasExit || exitCode == 0);
+        && (!hasExit || exitCode == 0 || expectedNonzero);
 
     QJsonObject event{
         {QStringLiteral("tool"), tool},
@@ -1012,24 +1152,34 @@ void ExternalCommandProvider::emitTraecliCommandTrace(const QJsonObject &item)
         {QStringLiteral("ok"), ok},
         {QStringLiteral("cached"), false},
         {QStringLiteral("truncated"), excerptTruncated || argsTruncated},
-        {QStringLiteral("result_bytes"), output.toUtf8().size()},
         {QStringLiteral("elapsed_ms"), -1}, // no per-item duration in the event stream; -1 hides the 0 ms
         {QStringLiteral("ts"), QDateTime::currentDateTime().toString(Qt::ISODate)},
     };
+    // Reading an image has no text output: leave result_bytes out then so the UI treats the
+    // size as unknown instead of showing 0 B (0 B reads as empty content).
+    if (!output.isEmpty() || tool != QLatin1String("read_file"))
+        event.insert(QStringLiteral("result_bytes"), output.toUtf8().size());
 
     // Exit codes only mean something for real shell commands: Read/Glob also carry exit_code=0,
     // and showing it is just noise
-    if (tool == QLatin1String("run_command") && hasExit)
+    if (tool == QLatin1String("run_command") && hasExit) {
         event.insert(QStringLiteral("exit_code"), exitCode);
+        if (expectedNonzero) {
+            event.insert(QStringLiteral("expected_nonzero"), true);
+            event.insert(QStringLiteral("interpretation"), interpretation);
+        }
+    }
 
     QJsonObject argsObject;
-    if (type == QLatin1String("search") || tool == QLatin1String("search_text"))
-        argsObject.insert(QStringLiteral("query"), argument);
-    else if (type == QLatin1String("read") || type == QLatin1String("list_files")
-             || tool == QLatin1String("read_file") || tool == QLatin1String("list_files"))
-        argsObject.insert(QStringLiteral("path"), argument);
-    else
-        argsObject.insert(QStringLiteral("command"), argument);
+    if (!argument.isEmpty()) {
+        if (type == QLatin1String("search") || tool == QLatin1String("search_text"))
+            argsObject.insert(QStringLiteral("query"), argument);
+        else if (type == QLatin1String("read") || type == QLatin1String("list_files")
+                 || tool == QLatin1String("read_file") || tool == QLatin1String("list_files"))
+            argsObject.insert(QStringLiteral("path"), argument);
+        else
+            argsObject.insert(QStringLiteral("command"), argument);
+    }
     event.insert(QStringLiteral("args_json"),
                  QString::fromUtf8(QJsonDocument(argsObject).toJson(QJsonDocument::Compact)));
 
@@ -1477,17 +1627,27 @@ void ExternalCommandProvider::onFinished(int exitCode, QProcess::ExitStatus stat
             emit finished();
             return;
         }
+        QString failure;
         if (!errorLines.isEmpty())
-            emit failed(errorLines.join(QLatin1Char('\n')));
+            failure = errorLines.join(QLatin1Char('\n'));
         else
-            emit failed(errText.isEmpty() ? tr("The command terminated abnormally (exit code %1)").arg(exitCode)
-                                          : errText.right(500));
+            failure = errText.isEmpty() ? tr("The command terminated abnormally (exit code %1)").arg(exitCode)
+                                        : errText.right(500);
+        if (maybeRetry(failure, isTransientNetworkError(failureText)))
+            return;
+        emit failed(failure);
         return;
     }
 
     // traecli exited normally without turn.completed: this turn broke off during the tool phase
     if (m_config.requestMode.compare(QLatin1String("traecli"), Qt::CaseInsensitive) == 0
         && !m_traecliTurnCompleted) {
+        // A few sign-in/network errors only appear on stderr while the process still exits 0:
+        // give those one automatic retry too
+        if (maybeRetry(errText.isEmpty() ? tr("The traecli session ended unexpectedly")
+                                         : errText.right(500),
+                       isTransientNetworkError(failureText)))
+            return;
         emit notice(tr("traecli did not finish this turn; it may have failed during a tool call"));
         for (const QString &line : errorLines)
             emit notice(line);
@@ -1549,6 +1709,107 @@ void ExternalCommandProvider::noteTraecliToolActivity(bool started)
     }
 }
 
+bool ExternalCommandProvider::maybeRetry(const QString &message, bool transient)
+{
+    if (!transient || m_retryUsed || m_retryPending || m_canceled)
+        return false;
+    // Only the traecli event stream is handled: other modes may already have invisible side effects
+    if (m_config.requestMode.compare(QLatin1String("traecli"), Qt::CaseInsensitive) != 0)
+        return false;
+    // Only safe to replay when this round has not run any tool and delivered no answer yet:
+    // otherwise it may write/build twice, or double-count a partial result already shown
+    if (m_toolCallCount > 0 || m_traecliRunningTools > 0 || m_traecliAnswered)
+        return false;
+
+    m_retryUsed = true;
+    m_retryPending = true;
+    emit notice(tr("Request hit a transient network/sign-in error; retrying once automatically in"
+                   " %1 seconds: %2")
+                    .arg(kRetryDelayMs / 1000)
+                    .arg(message.simplified().left(200)));
+    // The old process may still be around: stop it via the cancel path; m_dying reaps it
+    // before it exits. Note the request is replayed below, so this end is not a user cancel.
+    if (m_proc)
+        stopProcess(false);
+    QTimer::singleShot(kRetryDelayMs, this, [this]() {
+        if (!m_retryPending)
+            return;
+        m_retryPending = false;
+        if (m_proc)
+            return;
+        startRequest(m_lastRequest);
+    });
+    return true;
+}
+
+bool ExternalCommandProvider::maybeAutoResume(const QString &reason)
+{
+    if (m_autoResumeUsed || m_autoResumePending || m_canceled)
+        return false;
+    // Only traecli mode has a native session to resume; other modes cannot keep the tool trace
+    if (m_config.requestMode.compare(QLatin1String("traecli"), Qt::CaseInsensitive) != 0)
+        return false;
+    // Cannot resume while tools are still running: a new process would race the old tools,
+    // writing/building twice
+    if (m_traecliRunningTools > 0)
+        return false;
+
+    // Resume needs the command line to actually be traecli (only it supports the resume subcommand)
+    const QStringList commandParts = splitCommand(m_config.command);
+    const bool traecliProgram =
+        !commandParts.isEmpty()
+        && QFileInfo(commandParts.first())
+               .fileName()
+               .contains(QStringLiteral("traecli"), Qt::CaseInsensitive);
+    if (!traecliProgram)
+        return false;
+
+    const QString sessionId =
+        m_traecliThreadId.isEmpty() ? m_resumeSessionId : m_traecliThreadId;
+    if (sessionId.isEmpty() || !traecliSessionExists(sessionId))
+        return false;
+
+    m_autoResumeUsed = true;
+    m_autoResumePending = true;
+    // Only one extra automatic attempt per round: once resumed, transient errors do not stack retries
+    m_retryUsed = true;
+    emit notice(tr("This round was interrupted by a timeout; resuming the traecli session"
+                   " automatically in %1 seconds (%2)")
+                    .arg(kRetryDelayMs / 1000)
+                    .arg(reason.simplified().left(200)));
+
+    // Resume keeps the original project/model/task context but swaps the prompt for a "continue"
+    // one, without history or attachments: the resumed CLI session already contains the first
+    // turn, so resending it only costs more tokens.
+    AiRequest resumeRequest = m_lastRequest;
+    resumeRequest.externalSessionId = sessionId;
+    resumeRequest.prompt = QStringLiteral(
+        "Your previous turn in this session was interrupted by HandHammer because it "
+        "timed out. Continue the same task from where you stopped. Do not repeat work that "
+        "already completed in this session (file changes and commands already applied are "
+        "still in effect). If the task is already finished, reply with a brief summary of "
+        "the final result.");
+    resumeRequest.history.clear();
+    resumeRequest.files.clear();
+    // If a transient network error follows, maybeRetry replays this resume request rather
+    // than the original one
+    m_lastRequest = resumeRequest;
+
+    // The old process may still be around (or held by tool children): end it first while
+    // keeping the original session id, then resume
+    if (m_proc)
+        stopProcess(false);
+    QTimer::singleShot(kRetryDelayMs, this, [this, resumeRequest]() {
+        if (!m_autoResumePending)
+            return;
+        m_autoResumePending = false;
+        if (m_proc)
+            return;
+        startRequest(resumeRequest);
+    });
+    return true;
+}
+
 void ExternalCommandProvider::onTimeout()
 {
     if (!m_proc)
@@ -1566,7 +1827,15 @@ void ExternalCommandProvider::onTimeout()
         return;
     }
 
-    emit failed(tr("Execution timed out (over %1 seconds accumulated outside tool execution)").arg(m_config.timeoutSec));
+    QString message = tr("Execution timed out (over %1 seconds accumulated outside tool execution;"
+                         " last event: %2)")
+                          .arg(m_config.timeoutSec)
+                          .arg(m_lastTraecliEvent.isEmpty() ? tr("None") : m_lastTraecliEvent);
+    if (maybeAutoResume(message))
+        return;
+    if (m_autoResumeUsed)
+        message += tr("; already auto-resumed once, not resuming again");
+    emit failed(message);
     cancel();
 }
 
@@ -1578,12 +1847,35 @@ void ExternalCommandProvider::onIdleTimeout()
     if (!m_proc || m_traecliFinishing || m_traecliRunningTools > 0)
         return;
 
-    emit failed(tr("Timed out (no output for over %1 s)").arg(m_config.idleTimeoutSec));
+    const qint64 waitedSec = m_startedAtMs > 0
+        ? (QDateTime::currentMSecsSinceEpoch() - m_startedAtMs) / 1000
+        : 0;
+    const QString lastEvent = m_lastTraecliEvent.isEmpty() ? tr("None") : m_lastTraecliEvent;
+    QString message =
+        tr("Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools:"
+           " %3; %4 seconds elapsed this round)")
+            .arg(m_config.idleTimeoutSec)
+            .arg(lastEvent)
+            .arg(m_traecliRunningTools)
+            .arg(waitedSec);
+    // With a traecli session already established, prefer resuming: continue the same session
+    // without replaying completed tool calls. Only when no session exists yet (thread.started
+    // has not arrived) fall back to the one retry that replays the same request.
+    if (maybeAutoResume(message))
+        return;
+    if (maybeRetry(message, true))
+        return;
+    if (m_autoResumeUsed)
+        message += tr("; already auto-resumed once, not resuming again");
+    emit failed(message);
     cancel();
 }
 
 void ExternalCommandProvider::cancel()
 {
+    // When the user cancels, pending automatic retries/auto-resumes must be cancelled too
+    m_retryPending = false;
+    m_autoResumePending = false;
     stopProcess(false);
 }
 
@@ -1592,6 +1884,8 @@ void ExternalCommandProvider::cancel()
 // sandbox children behind.
 void ExternalCommandProvider::shutdown()
 {
+    m_retryPending = false;
+    m_autoResumePending = false;
     stopProcess(true);
     reapDying();
 }

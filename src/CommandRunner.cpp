@@ -9,6 +9,8 @@
 #include "ToolArgs.h"
 
 #include <QCryptographicHash>
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -48,6 +50,94 @@ constexpr int kMaxCommandStderrBytes = 16 * 1024;
 // Upper bound on the synchronous wait for the command process to die on the exit path.
 // After SIGKILL it usually returns in milliseconds
 constexpr int kShutdownWaitMs = 1500;
+
+// Once output exceeds the in-memory cap, spill the full content to a temporary file: the
+// process id and command id in the name keep parallel commands from overwriting each other.
+QString spillFilePath(const QString &id, const QString &stream)
+{
+    return QDir(QDir::tempPath())
+        .filePath(QStringLiteral("handhammer-cmd-%1-%2-%3.log")
+                      .arg(QCoreApplication::applicationPid())
+                      .arg(id, stream));
+}
+
+// Open the spill file; also remove spill files older than a day so the temp dir does not grow forever
+QSharedPointer<QFile> openSpillFile(const QString &path)
+{
+    const QFileInfo info(path);
+    const QDir dir = info.absoluteDir();
+    const QDateTime cutoff = QDateTime::currentDateTime().addSecs(-24 * 3600);
+    const QStringList stale =
+        dir.entryList({QStringLiteral("handhammer-cmd-*.log")}, QDir::Files);
+    for (const QString &name : stale) {
+        const QFileInfo staleInfo(dir.filePath(name));
+        if (staleInfo.lastModified() < cutoff)
+            QFile::remove(staleInfo.absoluteFilePath());
+    }
+    auto file = QSharedPointer<QFile>::create(path);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return {};
+    return file;
+}
+
+// Append one output stream: stays in memory until the cap; once over it the full content is
+// spilled to disk while the memory buffer keeps being truncated as before (stdout keeps the
+// prefix, stderr keeps the tail) so the context is not overloaded.
+void appendStreamOutput(QByteArray &buf, QSharedPointer<QFile> &spill, const QByteArray &chunk,
+                        int limit, bool keepTail, bool *truncated, const QString &spillPath)
+{
+    if (!spill && buf.size() + chunk.size() <= limit) {
+        buf.append(chunk);
+        return;
+    }
+    if (!spill) {
+        spill = openSpillFile(spillPath);
+        if (spill) {
+            spill->write(buf);
+            spill->write(chunk);
+        }
+    } else if (spill->isOpen()) {
+        spill->write(chunk);
+        if (spill->error() != QFileDevice::NoError) {
+            // Writing failed (disk full, etc.): drop the spill file and fall back to in-memory truncation
+            spill->close();
+            spill->remove();
+            spill.reset();
+        }
+    }
+
+    *truncated = true;
+    buf.append(chunk);
+    if (keepTail) {
+        if (buf.size() > limit) {
+            buf = buf.right(limit);
+            // Do not cut a multi-byte UTF-8 character in half
+            int cut = 0;
+            while (cut < buf.size() && (static_cast<uchar>(buf.at(cut)) & 0xC0) == 0x80)
+                ++cut;
+            if (cut > 0)
+                buf.remove(0, cut);
+        }
+    } else if (buf.size() > limit) {
+        buf.truncate(limit);
+    }
+}
+
+// Wrap up the spill file on finish/cancel: on success return its path, otherwise (failure or
+// cancel) delete the leftover file
+QString finalizeSpillFile(const QSharedPointer<QFile> &spill, bool keep)
+{
+    if (!spill)
+        return QString();
+    spill->flush();
+    const bool ok = keep && spill->error() == QFileDevice::NoError;
+    spill->close();
+    if (!ok) {
+        spill->remove();
+        return QString();
+    }
+    return spill->fileName();
+}
 
 // Split a command line into "program + arguments", supporting single- and double-quoted arguments
 // (Qt 5.12 has no QProcess::splitCommand).
@@ -931,6 +1021,8 @@ void CommandRunner::startCommandProcess(const QString &id)
 
     run->stdoutBuf.clear();
     run->stderrBuf.clear();
+    run->stdoutSpill.reset();
+    run->stderrSpill.reset();
     run->outputTruncated = false;
     run->processGroupId = 0;
     run->canceled = false;
@@ -970,7 +1062,14 @@ void CommandRunner::startCommandProcess(const QString &id)
     // that read standard input by mistake (e.g. badly split arguments, grep missing a file operand)
     // hit EOF and fail fast instead of hanging until the timeout.
     process->closeWriteChannel();
-    if (!process->waitForStarted(5000)) {
+    const bool started = process->waitForStarted(5000);
+    // waitForStarted may process events: a very short command can already have finished and
+    // run finishCommand(), removing this node from m_commandRuns, so the earlier run pointer
+    // would dangle. Look the id up again and confirm the node still owns the same process.
+    run = commandRun(id);
+    if (!run || run->process != process)
+        return;
+    if (!started) {
         run->process = nullptr;
         process->disconnect(this);
         process->deleteLater();
@@ -992,11 +1091,6 @@ void CommandRunner::startCommandProcess(const QString &id)
         run->processGroupId = static_cast<qint64>(process->processId());
 #endif
 
-    // A very short command may already have finished during waitForStarted, in which case the callback
-    // has cleaned up the state
-    if (run->process != process)
-        return;
-
     run->timer = new QTimer(this);
     run->timer->setSingleShot(true);
     connect(run->timer, &QTimer::timeout, this, [this, id]() { onCommandTimeout(id); });
@@ -1011,33 +1105,15 @@ void CommandRunner::appendCommandOutput(const QString &id)
 
     const QByteArray out = run->process->readAllStandardOutput();
     if (!out.isEmpty()) {
-        const int room = kMaxCommandStdoutBytes - run->stdoutBuf.size();
-        if (room > 0) {
-            run->stdoutBuf.append(out.left(room));
-            if (out.size() > room)
-                run->outputTruncated = true;
-        } else {
-            run->outputTruncated = true;
-        }
+        appendStreamOutput(run->stdoutBuf, run->stdoutSpill, out, kMaxCommandStdoutBytes, false,
+                           &run->outputTruncated, spillFilePath(id, QStringLiteral("stdout")));
     }
 
     const QByteArray err = run->process->readAllStandardError();
     if (!err.isEmpty()) {
-        run->stderrBuf.append(err);
-        // Compiler/build errors cluster at the end of the output: when over the cap, drop the earliest
-        // part and keep the newest tail, otherwise the model only sees "build started" and not the
-        // diagnostics that actually failed.
-        if (run->stderrBuf.size() > kMaxCommandStderrBytes) {
-            run->stderrBuf = run->stderrBuf.right(kMaxCommandStderrBytes);
-            // Do not cut a multi-byte UTF-8 character in half
-            int cut = 0;
-            while (cut < run->stderrBuf.size()
-                   && (static_cast<uchar>(run->stderrBuf.at(cut)) & 0xC0) == 0x80)
-                ++cut;
-            if (cut > 0)
-                run->stderrBuf.remove(0, cut);
-            run->outputTruncated = true;
-        }
+        // Compiler/build errors cluster at the end of the output: keep the newest tail
+        appendStreamOutput(run->stderrBuf, run->stderrSpill, err, kMaxCommandStderrBytes, true,
+                           &run->outputTruncated, spillFilePath(id, QStringLiteral("stderr")));
     }
 }
 
@@ -1091,6 +1167,13 @@ void CommandRunner::finishCommand(const QString &id, int exitCode, QProcess::Exi
     const bool canceled = run->canceled;
     const bool timedOut = run->timedOut;
 
+    // Truncated full output has been spilled to disk: close the file and pass its path in the
+    // result so the model can page through or search it instead of re-running the command.
+    const QString stdoutFile =
+        finalizeSpillFile(run->stdoutSpill, !canceled);
+    const QString stderrFile =
+        finalizeSpillFile(run->stderrSpill, !canceled);
+
     QJsonObject result{
         {QStringLiteral("command"), run->line},
         {QStringLiteral("program"), run->program},
@@ -1104,6 +1187,10 @@ void CommandRunner::finishCommand(const QString &id, int exitCode, QProcess::Exi
         {QStringLiteral("read_only"), run->readOnly},
         {QStringLiteral("approval"),
          run->autoApproved ? QStringLiteral("auto") : QStringLiteral("manual")}};
+    if (!stdoutFile.isEmpty())
+        result.insert(QStringLiteral("stdout_file"), stdoutFile);
+    if (!stderrFile.isEmpty())
+        result.insert(QStringLiteral("stderr_file"), stderrFile);
     if (timedOut) {
         result.insert(QStringLiteral("note"),
                       QStringLiteral("command exceeded its timeout and was terminated"));
@@ -1116,12 +1203,21 @@ void CommandRunner::finishCommand(const QString &id, int exitCode, QProcess::Exi
     }
     if (run->outputTruncated) {
         const QString existing = result.value(QStringLiteral("note")).toString();
-        const QString truncNote =
+        QString truncNote =
             QStringLiteral("output was truncated (stdout keeps the first %1 KiB, stderr keeps the "
-                           "last %2 KiB); re-run a narrower or bounded command if you need the "
-                           "rest")
+                           "last %2 KiB)")
                 .arg(kMaxCommandStdoutBytes / 1024)
                 .arg(kMaxCommandStderrBytes / 1024);
+        if (!stdoutFile.isEmpty())
+            truncNote += QStringLiteral("; full stdout saved to %1").arg(stdoutFile);
+        if (!stderrFile.isEmpty())
+            truncNote += QStringLiteral("; full stderr saved to %1").arg(stderrFile);
+        if (!stdoutFile.isEmpty() || !stderrFile.isEmpty())
+            truncNote += QStringLiteral(" (read with read_file offset/limit or grep/search_text "
+                                        "instead of re-running the command)");
+        else
+            truncNote += QStringLiteral("; re-run a narrower or bounded command if you need the "
+                                        "rest");
         result.insert(QStringLiteral("note"),
                       existing.isEmpty() ? truncNote
                                          : existing + QLatin1Char(' ') + truncNote);
@@ -1161,6 +1257,10 @@ void CommandRunner::stopCommand(const QString &id, bool immediate)
     if (m_commandApprovalHead == id)
         m_commandApprovalHead.clear();
     run.done = nullptr; // cancelled: the command result is no longer delivered
+
+    // Cancelled command results are not delivered, so remove the spilled temporary output too
+    finalizeSpillFile(run.stdoutSpill, false);
+    finalizeSpillFile(run.stderrSpill, false);
 
     if (run.timer) {
         run.timer->stop();

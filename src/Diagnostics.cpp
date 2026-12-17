@@ -255,6 +255,29 @@ bool isCppSource(const QString &path)
     return suffix != QLatin1String("c");
 }
 
+bool isPythonSource(const QString &path)
+{
+    return QFileInfo(path).suffix().toLower() == QLatin1String("py");
+}
+
+// Python syntax check script: prints gcc-style path:line:col: error: msg to reuse the
+// structured error extractor; uses compile() instead of py_compile so no __pycache__ is
+// created in the project directory.
+QString pythonSyntaxCheckScript()
+{
+    return QStringLiteral(
+        "import sys\n"
+        "try:\n"
+        "    compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')\n"
+        "except SyntaxError as e:\n"
+        "    sys.stderr.write('%s:%s:%s: error: %s\\n' "
+        "% (e.filename, e.lineno, e.offset or 0, e.msg))\n"
+        "    sys.exit(1)\n"
+        "except Exception as e:\n"
+        "    sys.stderr.write('%s:1:1: error: %s\\n' % (sys.argv[1], e))\n"
+        "    sys.exit(1)\n");
+}
+
 // Prefer clang; fall back to the system compiler when only libclang is installed (g++/gcc
 // support -fsyntax-only too). This keeps "self-check after editing" available on machines
 // without the clang binary, only with GCC wording in the diagnostics.
@@ -321,12 +344,12 @@ void Diagnostics::registerTools(ToolRegistry &registry) const
     registry.addTool(
         ToolSpec{QStringLiteral("diagnostics"),
                  QStringLiteral(
-                     "Syntax-check one source file with the compiler's -fsyntax-only mode and "
-                     "return its diagnostics. Uses the project's compile_commands.json flags when "
-                     "available, otherwise generic flags, and checks staged (not yet committed) "
-                     "edits when present. Use it after apply_patch/create_file to verify a change "
-                     "compiles before running a full run_build. Arguments: {\"path\": \"<path "
-                     "relative to the project root>\"}."),
+                     "Syntax-check one source file (C/C++ via -fsyntax-only, Python via "
+                     "compile()) and return its diagnostics. Uses the project's "
+                     "compile_commands.json flags when available, otherwise generic flags, and "
+                     "checks staged (not yet committed) edits when present. Use it after "
+                     "apply_patch/create_file to verify a change compiles before running a full "
+                     "run_build. Arguments: {\"path\": \"<path relative to the project root>\"}."),
                  QJsonObject{
                      {QStringLiteral("type"), QStringLiteral("object")},
                      {QStringLiteral("properties"),
@@ -365,7 +388,8 @@ QJsonObject Diagnostics::check(const QString &relativePath) const
                             QStringLiteral("path is outside the project")}};
 
     const QString key = QDir(root).relativeFilePath(canonical);
-    const bool cpp = isCppSource(key);
+    const bool python = isPythonSource(key);
+    const bool cpp = !python && isCppSource(key);
 
     // Staged content wins: first write a temporary file in the same directory so relative
     // #include "..." lookups still work. QTemporaryFile deletes itself on destruction,
@@ -402,49 +426,63 @@ QJsonObject Diagnostics::check(const QString &relativePath) const
 
     QString compilerName;
     bool isClang = false;
-    QString compiler = resolveCompiler(cpp, &compilerName, &isClang);
-
-    CompileEntry entry;
-    const QString jsonPath = compileCommandsFile(context);
-    const bool hasEntry = !jsonPath.isEmpty()
-        && loadCompileEntry(jsonPath, canonical, &entry);
+    QString compiler;
     QStringList arguments;
     QString workingDirectory = root;
     bool usedCompileCommands = false;
-    if (hasEntry) {
-        // The build system may use a cross compiler; since a usable clang/g++ exists locally,
-        // substitute it and keep the arguments (-I/-D/-std) unchanged.
-        workingDirectory = entry.directory.isEmpty() ? root : entry.directory;
-        if (compiler.isEmpty()) {
-            // With no candidate compiler on this machine, fall back to the entry's original compiler
-            const QString original = compilerFromEntry(entry);
-            if (!original.isEmpty()) {
-                const QString executable = QStandardPaths::findExecutable(original);
-                compiler = executable.isEmpty() ? original : executable;
-                compilerName = QFileInfo(original).fileName();
-                isClang = compilerName.startsWith(QLatin1String("clang"));
-            }
-        }
-        if (!compiler.isEmpty()) {
-            QStringList transformed = syntaxOnlyArguments(entry, sourceForCompile);
-            transformed.removeAll(QStringLiteral("-fsyntax-only"));
-            transformed.removeAll(QStringLiteral("-fno-color-diagnostics"));
-            transformed.removeAll(QStringLiteral("-fdiagnostics-color=never"));
-            arguments << QStringLiteral("-fsyntax-only");
-            arguments << (isClang ? QStringLiteral("-fno-color-diagnostics")
-                                  : QStringLiteral("-fdiagnostics-color=never"));
-            arguments << transformed;
-            usedCompileCommands = true;
-        }
-    }
 
-    if (!usedCompileCommands) {
+    if (python) {
+        compiler = QStandardPaths::findExecutable(QStringLiteral("python3"));
+        if (compiler.isEmpty())
+            compiler = QStandardPaths::findExecutable(QStringLiteral("python"));
         if (compiler.isEmpty())
             return QJsonObject{
                 {QStringLiteral("error"),
-                 QStringLiteral("no C/C++ compiler found; install clang or g++")}};
-        arguments = genericArguments(sourceForCompile, cpp, root, isClang);
-        workingDirectory = root;
+                 QStringLiteral("no Python interpreter found; install python3")}};
+        compilerName = QFileInfo(compiler).fileName();
+        arguments << QStringLiteral("-c") << pythonSyntaxCheckScript() << sourceForCompile;
+    } else {
+        compiler = resolveCompiler(cpp, &compilerName, &isClang);
+
+        CompileEntry entry;
+        const QString jsonPath = compileCommandsFile(context);
+        const bool hasEntry = !jsonPath.isEmpty()
+            && loadCompileEntry(jsonPath, canonical, &entry);
+        if (hasEntry) {
+            // The build system may use a cross compiler; since a usable clang/g++ exists locally,
+            // substitute it and keep the arguments (-I/-D/-std) unchanged.
+            workingDirectory = entry.directory.isEmpty() ? root : entry.directory;
+            if (compiler.isEmpty()) {
+                // With no candidate compiler on this machine, fall back to the entry's original compiler
+                const QString original = compilerFromEntry(entry);
+                if (!original.isEmpty()) {
+                    const QString executable = QStandardPaths::findExecutable(original);
+                    compiler = executable.isEmpty() ? original : executable;
+                    compilerName = QFileInfo(original).fileName();
+                    isClang = compilerName.startsWith(QLatin1String("clang"));
+                }
+            }
+            if (!compiler.isEmpty()) {
+                QStringList transformed = syntaxOnlyArguments(entry, sourceForCompile);
+                transformed.removeAll(QStringLiteral("-fsyntax-only"));
+                transformed.removeAll(QStringLiteral("-fno-color-diagnostics"));
+                transformed.removeAll(QStringLiteral("-fdiagnostics-color=never"));
+                arguments << QStringLiteral("-fsyntax-only");
+                arguments << (isClang ? QStringLiteral("-fno-color-diagnostics")
+                                      : QStringLiteral("-fdiagnostics-color=never"));
+                arguments << transformed;
+                usedCompileCommands = true;
+            }
+        }
+
+        if (!usedCompileCommands) {
+            if (compiler.isEmpty())
+                return QJsonObject{
+                    {QStringLiteral("error"),
+                     QStringLiteral("no C/C++ compiler found; install clang or g++")}};
+            arguments = genericArguments(sourceForCompile, cpp, root, isClang);
+            workingDirectory = root;
+        }
     }
 
     QProcess process;
@@ -505,7 +543,7 @@ QJsonObject Diagnostics::check(const QString &relativePath) const
                        {QStringLiteral("elapsed_ms"), static_cast<int>(timer.elapsed())},
                        {QStringLiteral("diagnostics"), diagnostics},
                        {QStringLiteral("truncated"), truncated}};
-    if (!usedCompileCommands)
+    if (!usedCompileCommands && cpp)
         result.insert(QStringLiteral("note"),
                       QStringLiteral("no compile_commands.json entry for this file; "
                                      "used generic include flags, diagnostics may be "

@@ -11,6 +11,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
@@ -55,14 +56,22 @@ namespace {
 // produced 29 notices, 27 of them 「已放行…」). Manually confirmed commands have a dialog already.
 bool isAutoApprovalNotice(const QString &text)
 {
-    static const QStringList prefixes{
-        QStringLiteral("已放行所有命令"),
-        QStringLiteral("已按命令白名单"),
-        QStringLiteral("已自动放行低风险命令"),
-        QStringLiteral("已放行本会话确认过的"),
+    // These notices are emitted through tr() in CommandRunner, so their wording follows the
+    // UI language. Match by the prefix (the part before the first placeholder) of the
+    // translation in the current language instead of relying on the English source text.
+    static const char *const sources[] = {
+        "All commands allowed (except destructive ones): %1",
+        "Allowed automatically by the command allow list: %1",
+        "Low-risk command allowed automatically (%1): %2",
+        "Allowed a python call already confirmed in this session: %1",
     };
-    for (const QString &prefix : prefixes) {
-        if (text.startsWith(prefix))
+    for (const char *source : sources) {
+        QString translated = QCoreApplication::translate("CommandRunner", source);
+        if (translated.isEmpty())
+            translated = QString::fromUtf8(source);
+        const int placeholder = translated.indexOf(QLatin1Char('%'));
+        const QString prefix = placeholder > 0 ? translated.left(placeholder) : translated;
+        if (!prefix.isEmpty() && text.startsWith(prefix))
             return true;
     }
     return false;
@@ -302,12 +311,13 @@ QString messageMarkdown(const AiSessionMessage &message, const QSet<quint32> &ex
 // Prefix fingerprint: when the count is unchanged it tells whether "the prefix is still that batch of messages".
 // The prefix only changes when pushMessage hits the count limit and drops the oldest messages from the head
 // (count unchanged but everything shifted), so the first message must differ; checking the first is enough.
-quint32 prefixSignature(const AiSession &session)
+quint32 prefixSignature(const AiSession &session, int firstVisible = 0)
 {
     if (session.messages.isEmpty())
         return 0;
-    const AiSessionMessage &first = session.messages.first();
-    return qHash(first.text, qHash(first.role));
+    const int index = qBound(0, firstVisible, session.messages.size() - 1);
+    const AiSessionMessage &first = session.messages.at(index);
+    return qHash(first.text, qHash(first.role)) ^ quint32(index);
 }
 
 struct ScrollState
@@ -496,6 +506,11 @@ AiPanel::AiPanel(QWidget *parent)
                     emit checkpointRestoreRequested(segments.at(1));
                 return;
             }
+        }
+        if (url.scheme() == QLatin1String("session")
+            && url.path() == QLatin1String("older")) {
+            showOlderMessages();
+            return;
         }
         QDesktopServices::openUrl(url);
     });
@@ -954,6 +969,7 @@ void AiPanel::setSessionFile(const QString &path)
     m_store.load();
     m_usageBySession.clear(); // session file changed, old ids no longer map to anything
     m_taskPromptBudget = 0;
+    m_visibleMessageCount = kMessagePageSize;
     refreshSessionCombo();
     loadDraftFromStore();
     renderOutput();
@@ -1363,9 +1379,11 @@ void AiPanel::rebuildOutput()
     // A narrower/wider viewport changes the two-thirds cap of question bubbles: the structure may be unchanged but
     // a full re-layout is still needed, or the tail-only replace keeps old bubbles at the previous width.
     const bool widthChanged = m_output->viewport()->width() != m_renderedViewportWidth;
-    const bool structureUnchanged = session && count > 0 && count == m_renderedMessageCount
-                                    && prefixSignature(*session) == m_renderedPrefixHash
-                                    && !widthChanged;
+    const int firstVisible = qMax(0, count - m_visibleMessageCount);
+    const bool structureUnchanged =
+        session && count > 0 && count == m_renderedMessageCount
+        && prefixSignature(*session, firstVisible) == m_renderedPrefixHash
+        && !widthChanged;
     if (structureUnchanged) {
         updateTail();
         updateCurrentTitle();
@@ -1385,9 +1403,22 @@ void AiPanel::renderOutput()
     const QFontMetrics metrics(m_output->font());
     const int viewportWidth = m_output->viewport()->width();
     int messageCount = 0;
+    int firstVisible = 0;
     if (session) {
         messageCount = session->messages.size();
-        for (int i = 0; i < messageCount; ++i) {
+        // Paging: only the most recent m_visibleMessageCount messages render by default and
+        // older ones collapse into an expand link, so refreshing a long session does not
+        // re-lay out the whole history every time.
+        firstVisible = qMax(0, messageCount - m_visibleMessageCount);
+        if (firstVisible > 0) {
+            const int page = qMin(firstVisible, kMessagePageSize);
+            prefixMarkdown +=
+                tr("[Show %1 earlier messages (%2 earlier messages in total)](session:older)")
+                    .arg(page)
+                    .arg(firstVisible);
+            prefixMarkdown += QStringLiteral("\n\n");
+        }
+        for (int i = firstVisible; i < messageCount; ++i) {
             if (i + 1 == messageCount)
                 tailMarkdown =
                     messageMarkdown(session->messages.at(i), m_expandedTraces, metrics, viewportWidth);
@@ -1417,7 +1448,7 @@ void AiPanel::renderOutput()
     EmojiFont::applyToDocument(m_output->document());
 
     m_renderedMessageCount = messageCount;
-    m_renderedPrefixHash = session ? prefixSignature(*session) : 0;
+    m_renderedPrefixHash = session ? prefixSignature(*session, firstVisible) : 0;
     m_renderedTailMarkdown = tailMarkdown;
     m_renderedViewportWidth = viewportWidth;
 
@@ -1428,6 +1459,23 @@ void AiPanel::renderOutput()
         scheduleRerender();
     updateCurrentTitle();
     updateActionState();
+}
+
+// Expand one more page of earlier messages: after the document is rebuilt, add the height of
+// the newly inserted content to the scroll bar value so the reading position (the message
+// currently in view) stays put.
+void AiPanel::showOlderMessages()
+{
+    const AiSession *session = m_store.current();
+    if (!session || m_visibleMessageCount >= session->messages.size())
+        return;
+    QScrollBar *bar = m_output->verticalScrollBar();
+    const int oldValue = bar->value();
+    const int oldMax = bar->maximum();
+    m_visibleMessageCount += kMessagePageSize;
+    renderOutput();
+    const int delta = bar->maximum() - oldMax;
+    bar->setValue(qBound(0, oldValue + qMax(0, delta), bar->maximum()));
 }
 
 // Fast path while streaming: delete and re-insert only the document tail for the last message, leaving the prefix
@@ -1558,6 +1606,7 @@ void AiPanel::switchSession(int row)
     syncDraftToStore();
     m_store.setCurrentIndex(index);
     m_taskPromptBudget = 0;
+    m_visibleMessageCount = kMessagePageSize;
     loadDraftFromStore();
     flushPendingSave();
     renderOutput();
@@ -1573,6 +1622,7 @@ void AiPanel::newSession()
     syncDraftToStore();
     m_store.createSession();
     m_taskPromptBudget = 0;
+    m_visibleMessageCount = kMessagePageSize;
     // A new session usually fails the current search filter: clear it so the session shows up in the combo
     if (m_sessionFilter && !m_sessionFilter->text().isEmpty()) {
         const QSignalBlocker blocker(m_sessionFilter);
@@ -1597,6 +1647,7 @@ void AiPanel::deleteSession()
     if (const AiSession *session = m_store.current())
         m_usageBySession.remove(session->id);
     m_store.removeSession(index);
+    m_visibleMessageCount = kMessagePageSize;
     loadDraftFromStore();
     flushPendingSave();
     refreshSessionCombo();
@@ -1865,6 +1916,7 @@ void AiPanel::clearOutput()
     session->activeMs = 0; // clearing the session zeroes total duration too, matching the usage stats
     session->taskId.clear(); // a cleared conversation is a new task; the next question starts one
     session->externalSessionId.clear(); // the old external session holds cleared context, so no resume
+    m_visibleMessageCount = kMessagePageSize;
     m_store.markDirty(); // messages were changed directly, the store cannot tell, so mark explicitly
     m_exchangeActions.clear();
     m_usageBySession.remove(session->id);

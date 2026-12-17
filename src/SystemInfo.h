@@ -36,4 +36,25 @@ QString systemInfoOneLine(const SystemInfo &info);
 // Structured result of the system_info tool
 QJsonObject systemInfoJson(const SystemInfo &info);
 
+// Tool capability snapshot: tells an external backend up front which tools are available
+// locally and which are not, avoiding trial-and-error (e.g. starting a GUI without an X
+// display, or assuming rg exists).
+struct ToolEnvironment
+{
+    QString display;          // DISPLAY value; empty when unset
+    QString kicadCli;         // kicad-cli path
+    QString kicadCliVersion;
+    QString eeschema;         // eeschema path (only used to warn against interactive driving)
+    QString rg;               // rg path
+    QString python3;          // python3 path
+    QString python3Version;
+    QString pcbnew;           // pcbnew module version; empty when not importable
+};
+
+// Collects tool capabilities. Cached in-process for 5 minutes so turns do not keep spawning processes.
+ToolEnvironment collectToolEnvironment();
+
+// Environment facts for the model; empty string means there is nothing to report.
+QString toolEnvironmentSummary(const ToolEnvironment &env);
+
 #endif // SYSTEMINFO_H

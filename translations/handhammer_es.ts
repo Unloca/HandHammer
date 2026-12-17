@@ -1401,6 +1401,10 @@ Si no está seguro de que la red actual sea segura, cambie a una red de confianz
         <translation>Pruebas superadas</translation>
     </message>
     <message>
+        <source>[Show %1 earlier messages (%2 earlier messages in total)](session:older)</source>
+        <translation>[Mostrar %1 mensajes anteriores (%2 mensajes anteriores en total)](session:older)</translation>
+    </message>
+    <message>
         <source>Rename session</source>
         <translation>Renombrar sesión</translation>
     </message>
@@ -2336,6 +2340,10 @@ Exportado el: %2
         <translation>El comando terminó de forma anormal (código de salida %1)</translation>
     </message>
     <message>
+        <source>The traecli session ended unexpectedly</source>
+        <translation>La sesión traecli terminó de forma inesperada</translation>
+    </message>
+    <message>
         <source>traecli did not finish this turn; it may have failed during a tool call</source>
         <translation>traecli no completó este turno; puede haber fallado durante una llamada de herramienta</translation>
     </message>
@@ -2344,12 +2352,28 @@ Exportado el: %2
         <translation>traecli no devolvió una respuesta final (puede que no pueda leer archivos porque el entorno aislado local no está disponible). Marque «Adjuntar archivo actual» y reintente.</translation>
     </message>
     <message>
-        <source>Execution timed out (over %1 seconds accumulated outside tool execution)</source>
-        <translation>Tiempo de ejecución agotado (más de %1 segundos acumulados fuera de la ejecución de herramientas)</translation>
+        <source>Request hit a transient network/sign-in error; retrying once automatically in %1 seconds: %2</source>
+        <translation>La solicitud encontró un error temporal de red/inicio de sesión; se reintentará automáticamente una vez en %1 segundos: %2</translation>
     </message>
     <message>
-        <source>Timed out (no output for over %1 s)</source>
-        <translation>Tiempo de espera agotado (sin salida durante más de %1 s)</translation>
+        <source>This round was interrupted by a timeout; resuming the traecli session automatically in %1 seconds (%2)</source>
+        <translation>Esta ronda se interrumpió por tiempo agotado; la sesión traecli se reanudará automáticamente en %1 segundos (%2)</translation>
+    </message>
+    <message>
+        <source>Execution timed out (over %1 seconds accumulated outside tool execution; last event: %2)</source>
+        <translation>Tiempo de ejecución agotado (más de %1 segundos acumulados fuera de la ejecución de herramientas; último evento: %2)</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>Ninguno</translation>
+    </message>
+    <message>
+        <source>; already auto-resumed once, not resuming again</source>
+        <translation>; ya se reanudó automáticamente una vez; no se reanudará de nuevo</translation>
+    </message>
+    <message>
+        <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round)</source>
+        <translation>Tiempo de ejecución agotado (sin salida durante más de %1 segundos; último evento: %2; herramientas sin terminar: %3; %4 segundos transcurridos en esta ronda)</translation>
     </message>
 </context>
 <context>
@@ -2841,6 +2865,14 @@ Una vez confirmado, los cambios se escriben en disco de inmediato y la IA puede 
     <message>
         <source>Input per round: %1 (peak %2 tokens)</source>
         <translation>Entrada por ronda: %1 (pico %2 tokens)</translation>
+    </message>
+    <message>
+        <source>Cache hit per round: %1%</source>
+        <translation>Aciertos de caché por ronda: %1%</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points; history compaction likely broke the prefix cache)</source>
+        <translation> (la ronda %1 cayó %2 puntos porcentuales; la compactación del historial probablemente rompió la caché de prefijo)</translation>
     </message>
     <message>
         <source>Run suspended</source>

@@ -13,8 +13,9 @@
 // compilation is done by Diagnostics::check.
 namespace PatchVerify {
 
-// File suffixes that need syntax checking: C/C++ sources and headers.
+// File suffixes that need syntax checking: C/C++ sources and headers, Python scripts.
 bool isCppSource(const QString &path);
+bool isPythonSource(const QString &path);
 
 // Extract up to maxErrors structured errors from compiler diagnostic text:
 // [{file, line, column, severity, code, message}].

@@ -9,10 +9,12 @@
 #include "AgentLoop.h"
 
 #include <QByteArray>
+#include <QFile>
 #include <QHash>
 #include <QObject>
 #include <QProcess>
 #include <QSet>
+#include <QSharedPointer>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -85,6 +87,10 @@ private:
         qint64 processGroupId = 0;
         QByteArray stdoutBuf;
         QByteArray stderrBuf;
+        // Once over the in-memory cap, the full output of that stream spills to a temporary
+        // file; the result carries the path for paged reading
+        QSharedPointer<QFile> stdoutSpill;
+        QSharedPointer<QFile> stderrSpill;
         bool outputTruncated = false;
         bool canceled = false;
         bool timedOut = false;
@@ -97,8 +103,9 @@ private:
         std::function<void(const QJsonObject &)> done;
     };
 
-    // Validate and prepare one command execution; if confirmation is needed the signal is
-    // emitted first and startCommandProcess launches it once the user agrees.
+    // Validate and prepare one command execution; when user confirmation is needed the id is
+    // pushed onto the pending queue and startCommandProcess launches it once confirmed; when
+    // no confirmation is needed (allow list / low risk / "allow all commands") it starts at once.
     // purpose / riskHint come from the model: purpose is only shown in the dialog, riskHint
     // can only raise the locally assessed risk.
     void runCommand(const QString &commandLine, const QString &relativeWorkDir, int timeoutSec,

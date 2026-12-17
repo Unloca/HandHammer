@@ -300,7 +300,8 @@ void PatchApplier::invalidateToolCache()
 
 QJsonObject PatchApplier::verifyStagedResult(const QString &key, QJsonObject result)
 {
-    if (!m_verifyPatches || !m_syntaxChecker || !PatchVerify::isCppSource(key))
+    if (!m_verifyPatches || !m_syntaxChecker
+        || !(PatchVerify::isCppSource(key) || PatchVerify::isPythonSource(key)))
         return result;
 
     ++m_verifyCalls;

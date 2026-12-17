@@ -37,7 +37,10 @@ public:
         QString workingDir;                           // empty = use the current project root
         QStringList env;                              // extra env vars, each as KEY=VALUE
         QString encoding = QStringLiteral("utf-8");   // "utf-8" / "local8bit"
-        int idleTimeoutSec = 300;  // no output for this long means stuck (long thinking tasks exceed 2 min)
+        // No output for this long means stuck. First token/prefill for large (million-token)
+        // contexts can exceed 5 minutes, so default to 10 minutes; tool execution pauses
+        // idle timing separately, so long commands are not killed by mistake.
+        int idleTimeoutSec = 600;
         int timeoutSec = 1800;     // absolute cap per request, so constant output cannot run forever
         QString requestMode = QStringLiteral("jsonl"); // "jsonl" / "plain" / "traecli"
         // traecli only: pin a built-in model (maps to `traecli exec --model <name>`).
@@ -61,7 +64,10 @@ public:
 
     QString id() const override { return QStringLiteral("external"); }
     AiCapabilities capabilities() const override;
-    bool isRunning() const override { return m_proc != nullptr; }
+    bool isRunning() const override
+    {
+        return m_proc != nullptr || m_retryPending || m_autoResumePending;
+    }
     void send(const AiRequest &request) override;
     void cancel() override;
     // For app exit: SIGTERM then synchronously SIGKILL the whole process group (the event
@@ -86,6 +92,14 @@ private:
     // killGroup=false stops only traecli itself, keeping the background tasks it spawned
     // (detached build/log processes)
     void stopProcess(bool immediate, bool killGroup = true);
+    void startRequest(const AiRequest &request);
+    // One automatic retry for transient network/sign-in errors. Only takes effect in traecli
+    // mode, when this round has not run any tool and delivered no answer text, so requests
+    // with side effects are not replayed.
+    bool maybeRetry(const QString &message, bool transient);
+    // Auto-resume after a timeout: when a traecli session exists, use exec resume to continue
+    // without replaying completed tool calls; at most once per round.
+    bool maybeAutoResume(const QString &reason);
     void handleStdout();   // only handles complete lines ending in a newline; the remainder stays buffered
     void handleStderr();
     void parseLine(const QByteArray &line);
@@ -148,6 +162,15 @@ private:
     QByteArray m_stderrBuffer;
     bool m_canceled = false; // user cancelled or timed out: no more finished/failed reporting
     bool m_failed = false;   // an error was already reported; avoid duplicates
+    bool m_retryPending = false; // an automatic retry is scheduled, waiting for the delay timer
+    bool m_retryUsed = false;    // whether this round has already used the automatic retry
+    bool m_autoResumePending = false; // auto-resume scheduled after a timeout, waiting for the delay timer
+    bool m_autoResumeUsed = false;    // whether this round has already used timeout auto-resume
+    // Last traecli event (type; item events include the item type): timeout messages use it
+    // to show where it got stuck
+    QString m_lastTraecliEvent;
+    // Automatic retry needs to replay the same request; only the latest send is kept
+    AiRequest m_lastRequest;
     bool m_traecliAnswered = false; // whether agent_message was already received in traecli mode
     bool m_traecliTurnCompleted = false; // whether traecli received turn.completed (round ended normally)
     bool m_traecliThinking = false;      // whether the status was already shown, to avoid spam

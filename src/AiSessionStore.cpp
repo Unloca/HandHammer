@@ -22,6 +22,100 @@ namespace {
 constexpr int kMaxSessions = 50;
 // Maximum number of characters taken from a title
 constexpr int kTitleChars = 24;
+// Active message cap per session: past this threshold earlier messages are archived to a
+// sidecar (append-once / rewritten mirror) and the main session file keeps only the active
+// tail, so debounced saves no longer rewrite the whole history after dozens of runs.
+constexpr int kArchiveThreshold = 800;
+constexpr int kActiveMessages = 400;
+
+QString effectiveStorePath(const QString &filePath)
+{
+    return filePath.isEmpty() ? AiSessionStore::defaultFilePath() : filePath;
+}
+
+QString archiveDirForFile(const QString &sessionFilePath)
+{
+    const QFileInfo info(sessionFilePath);
+    return info.absoluteDir().filePath(info.fileName() + QStringLiteral(".archive"));
+}
+
+QJsonObject messageToJson(const AiSessionMessage &message)
+{
+    QJsonObject entry;
+    entry.insert(QStringLiteral("role"), message.role);
+    entry.insert(QStringLiteral("text"), message.text);
+    if (!message.meta.isEmpty())
+        entry.insert(QStringLiteral("meta"), message.meta);
+    if (!message.checkpoint.isEmpty())
+        entry.insert(QStringLiteral("checkpoint"), message.checkpoint);
+    if (!message.tag.isEmpty())
+        entry.insert(QStringLiteral("tag"), message.tag);
+    if (message.elapsedMs > 0)
+        entry.insert(QStringLiteral("elapsed_ms"), static_cast<double>(message.elapsedMs));
+    return entry;
+}
+
+AiSessionMessage messageFromJson(const QJsonObject &object)
+{
+    AiSessionMessage message;
+    message.role = object.value(QStringLiteral("role")).toString();
+    message.text = object.value(QStringLiteral("text")).toString();
+    message.meta = object.value(QStringLiteral("meta")).toString();
+    message.checkpoint = object.value(QStringLiteral("checkpoint")).toString();
+    message.tag = object.value(QStringLiteral("tag")).toString();
+    message.elapsedMs = static_cast<qint64>(
+        object.value(QStringLiteral("elapsed_ms")).toDouble());
+    return message;
+}
+
+bool messageHasContent(const AiSessionMessage &message)
+{
+    return !message.text.isEmpty() || !message.meta.isEmpty()
+           || !message.checkpoint.isEmpty();
+}
+
+// Read back the archived prefix of a session: one message per line; stop at expected entries.
+// Extra lines mean the last archive write succeeded but the main file was not updated yet,
+// so truncate to the count recorded in the main file.
+QVector<AiSessionMessage> readArchiveMessages(const QString &path, int expected)
+{
+    QVector<AiSessionMessage> messages;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return messages;
+    const QByteArray data = file.readAll();
+    file.close();
+    const QList<QByteArray> lines = data.split('\n');
+    for (const QByteArray &line : lines) {
+        if (expected > 0 && messages.size() >= expected)
+            break;
+        if (line.trimmed().isEmpty())
+            continue;
+        QJsonParseError parseError{};
+        const QJsonDocument doc = QJsonDocument::fromJson(line, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+            continue;
+        const AiSessionMessage message = messageFromJson(doc.object());
+        if (messageHasContent(message))
+            messages.append(message);
+    }
+    return messages;
+}
+
+bool writeArchiveMessages(const QString &path, const AiSession &session, int count)
+{
+    QByteArray data;
+    data.reserve(qMax(0, count) * 160);
+    const int limit = qMin(count, session.messages.size());
+    for (int i = 0; i < limit; ++i) {
+        data += QJsonDocument(messageToJson(session.messages.at(i)))
+                    .toJson(QJsonDocument::Compact);
+        data += '\n';
+    }
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return false;
+    return safeWriteFile(path, data);
+}
 
 QString titleFromText(const QString &text)
 {
@@ -75,6 +169,24 @@ void AiSessionStore::setFilePath(const QString &path)
     m_filePath = path.isEmpty() ? defaultFilePath() : path;
 }
 
+QString AiSessionStore::archivePathFor(const QString &sessionId) const
+{
+    if (sessionId.isEmpty())
+        return QString();
+    return QDir(archiveDirForFile(effectiveStorePath(m_filePath)))
+        .filePath(sessionId + QStringLiteral(".jsonl"));
+}
+
+void AiSessionStore::resetArchive(AiSession &session) const
+{
+    if (!session.id.isEmpty()) {
+        const QString path = archivePathFor(session.id);
+        if (!path.isEmpty() && QFile::exists(path))
+            QFile::remove(path);
+    }
+    session.archivedMessages = 0;
+}
+
 void AiSessionStore::load()
 {
     m_sessions.clear();
@@ -120,6 +232,8 @@ void AiSessionStore::load()
                 session.aiBackend = object.value(QStringLiteral("ai_backend")).toString();
                 session.aiProfileId = object.value(QStringLiteral("ai_profile_id")).toString();
                 session.aiModel = object.value(QStringLiteral("ai_model")).toString();
+                session.archivedMessages =
+                    qMax(0, object.value(QStringLiteral("archived_messages")).toInt(0));
                 const QJsonValue toolState = object.value(QStringLiteral("tool_state"));
                 if (toolState.isObject())
                     session.toolState = QString::fromUtf8(
@@ -143,19 +257,29 @@ void AiSessionStore::load()
                     object.value(QStringLiteral("active_ms")).toDouble());
                 const QJsonArray messages = object.value(QStringLiteral("messages")).toArray();
                 for (const QJsonValue &messageValue : messages) {
-                    const QJsonObject messageObject = messageValue.toObject();
-                    AiSessionMessage message;
-                    message.role = messageObject.value(QStringLiteral("role")).toString();
-                    message.text = messageObject.value(QStringLiteral("text")).toString();
-                    message.meta = messageObject.value(QStringLiteral("meta")).toString();
-                    message.checkpoint =
-                        messageObject.value(QStringLiteral("checkpoint")).toString();
-                    message.tag = messageObject.value(QStringLiteral("tag")).toString();
-                    message.elapsedMs = static_cast<qint64>(
-                        messageObject.value(QStringLiteral("elapsed_ms")).toDouble());
-                    if (!message.text.isEmpty() || !message.meta.isEmpty()
-                        || !message.checkpoint.isEmpty())
+                    const AiSessionMessage message =
+                        messageFromJson(messageValue.toObject());
+                    if (messageHasContent(message))
                         session.messages.append(message);
+                }
+                // Merge the archived prefix back into memory: rendering, export and search
+                // still treat the session as complete
+                if (session.archivedMessages > 0) {
+                    const QString archivePath = archivePathFor(session.id);
+                    QVector<AiSessionMessage> archived =
+                        readArchiveMessages(archivePath, session.archivedMessages);
+                    if (archived.isEmpty()) {
+                        qWarning() << "AI session archive missing, history prefix lost:"
+                                   << archivePath;
+                    } else if (archived.size() < session.archivedMessages) {
+                        qWarning() << "AI session archive truncated:" << archivePath << archived.size()
+                                   << "of" << session.archivedMessages;
+                    }
+                    // messages in the main file are the active tail; trust the actually read
+                    // prefix count so the next save stays consistent
+                    session.archivedMessages = archived.size();
+                    archived += session.messages;
+                    session.messages = archived;
                 }
                 if (session.id.isEmpty())
                     session.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -175,10 +299,33 @@ bool AiSessionStore::save()
 {
     if (!m_dirty)
         return true; // nothing changed after loading: skip re-serializing the whole session file
-    const QString path = m_filePath.isEmpty() ? defaultFilePath() : m_filePath;
+    const QString path = effectiveStorePath(m_filePath);
     if (path.isEmpty())
         return false;
     QDir().mkpath(QFileInfo(path).absolutePath());
+
+    // Long-session archiving: once messages pass the threshold, mirror the earlier prefix to
+    // a sidecar and keep only the active tail in the main file. The archive file is rewritten
+    // only when the archive boundary advances (about once per kActiveMessages new messages),
+    // so regular debounced saves and streaming no longer rewrite the whole history.
+    for (AiSession &session : m_sessions) {
+        if (session.archivedMessages > 0
+            && session.messages.size() <= session.archivedMessages) {
+            // Messages were cleared or rolled back before the boundary (including an empty
+            // active tail): invalidate the old archive; the main file writes the full messages
+            resetArchive(session);
+        }
+        if (session.messages.size() > kArchiveThreshold) {
+            const int target = session.messages.size() - kActiveMessages;
+            if (target > session.archivedMessages) {
+                const QString archivePath = archivePathFor(session.id);
+                if (writeArchiveMessages(archivePath, session, target))
+                    session.archivedMessages = target;
+                else
+                    qWarning() << "Failed to write AI session archive:" << archivePath;
+            }
+        }
+    }
 
     // The session history is the only copy: the whole JSON is written atomically, so killing the
     // process cannot leave a truncated file.
@@ -209,6 +356,8 @@ bool AiSessionStore::save()
             head.insert(QStringLiteral("ai_profile_id"), session.aiProfileId);
         if (!session.aiModel.isEmpty())
             head.insert(QStringLiteral("ai_model"), session.aiModel);
+        if (session.archivedMessages > 0)
+            head.insert(QStringLiteral("archived_messages"), session.archivedMessages);
         if (!session.toolState.isEmpty()) {
             const QJsonDocument state =
                 QJsonDocument::fromJson(session.toolState.toUtf8());
@@ -235,22 +384,11 @@ bool AiSessionStore::save()
         data += (i == 0) ? "\n" : ",\n";
         data += headJson;
         data += ",\"messages\":[";
-        for (int j = 0; j < session.messages.size(); ++j) {
+        const int firstActive = qMin(session.archivedMessages, session.messages.size());
+        for (int j = firstActive; j < session.messages.size(); ++j) {
             const AiSessionMessage &message = session.messages.at(j);
-            QJsonObject entry;
-            entry.insert(QStringLiteral("role"), message.role);
-            entry.insert(QStringLiteral("text"), message.text);
-            if (!message.meta.isEmpty())
-                entry.insert(QStringLiteral("meta"), message.meta);
-            if (!message.checkpoint.isEmpty())
-                entry.insert(QStringLiteral("checkpoint"), message.checkpoint);
-            if (!message.tag.isEmpty())
-                entry.insert(QStringLiteral("tag"), message.tag);
-            if (message.elapsedMs > 0)
-                entry.insert(QStringLiteral("elapsed_ms"),
-                             static_cast<double>(message.elapsedMs));
-            data += (j == 0) ? "\n" : ",\n";
-            data += QJsonDocument(entry).toJson(QJsonDocument::Compact);
+            data += (j == firstActive) ? "\n" : ",\n";
+            data += QJsonDocument(messageToJson(message)).toJson(QJsonDocument::Compact);
         }
         data += "\n]}";
     }
@@ -277,6 +415,7 @@ int AiSessionStore::createSession()
     // Past the cap, drop the oldest sessions first (the current one is kept at the end)
     while (m_sessions.size() > kMaxSessions) {
         const int victim = (m_current == 0) ? 1 : 0;
+        resetArchive(m_sessions[victim]);
         m_sessions.remove(victim);
         m_current = m_sessions.size() - 1;
     }
@@ -287,6 +426,7 @@ void AiSessionStore::removeSession(int index)
 {
     if (index < 0 || index >= m_sessions.size())
         return;
+    resetArchive(m_sessions[index]);
     m_sessions.remove(index);
     m_dirty = true;
     if (m_sessions.isEmpty()) {
@@ -355,9 +495,12 @@ int AiSessionStore::removeMessages(
 
     int writer = 0;
     int removed = 0;
+    bool touchedArchive = false;
     for (int reader = 0; reader < session->messages.size(); ++reader) {
         AiSessionMessage &message = session->messages[reader];
         if (match(message)) {
+            if (reader < session->archivedMessages)
+                touchedArchive = true;
             ++removed;
             continue;
         }
@@ -368,6 +511,12 @@ int AiSessionStore::removeMessages(
     if (removed == 0)
         return 0;
     session->messages.resize(writer);
+    // The archived prefix changed, so the old sidecar no longer matches memory: invalidate the
+    // archive; the next save rebuilds it from the current content
+    if (touchedArchive
+        || (session->archivedMessages > 0
+            && session->messages.size() <= session->archivedMessages))
+        resetArchive(*session);
     session->updated = QDateTime::currentDateTime();
     m_dirty = true;
     return removed;
@@ -382,6 +531,8 @@ void AiSessionStore::appendToLast(const QString &role, const QString &text)
         pushMessage(role, text);
         return;
     }
+    if (session->messages.size() - 1 < session->archivedMessages)
+        resetArchive(*session);
     session->messages.last().text += text;
     session->updated = QDateTime::currentDateTime();
     m_dirty = true;
@@ -399,6 +550,8 @@ bool AiSessionStore::setLastMeta(const QString &role, const QString &meta)
         if (message.role == role) {
             if (message.meta == meta)
                 return false;
+            if (i < session->archivedMessages)
+                resetArchive(*session);
             message.meta = meta;
             session->updated = QDateTime::currentDateTime();
             m_dirty = true;
@@ -428,6 +581,8 @@ bool AiSessionStore::setLastUserCheckpoint(const QString &checkpoint)
             continue;
         if (message.checkpoint == checkpoint)
             return false;
+        if (i < session->archivedMessages)
+            resetArchive(*session);
         message.checkpoint = checkpoint;
         session->updated = QDateTime::currentDateTime();
         m_dirty = true;
@@ -464,6 +619,8 @@ bool AiSessionStore::setLastRoundElapsed(qint64 elapsedMs)
     AiSessionMessage &message = session->messages[target];
     if (message.elapsedMs == elapsedMs)
         return false;
+    if (target < session->archivedMessages)
+        resetArchive(*session);
     message.elapsedMs = elapsedMs;
     session->updated = QDateTime::currentDateTime();
     m_dirty = true;
@@ -482,6 +639,11 @@ int AiSessionStore::truncateAfterUserCheckpoint(const QString &checkpoint)
         const int removed = session->messages.size() - (i + 1);
         if (removed > 0) {
             session->messages.resize(i + 1);
+            // If the rollback point falls inside the archived prefix, the old archive still
+            // holds removed content: invalidate it and rebuild on the next save
+            if (session->archivedMessages > 0
+                && session->messages.size() <= session->archivedMessages)
+                resetArchive(*session);
             // History was rolled back and the external session already holds it, so resume is not possible
             session->externalSessionId.clear();
             session->updated = QDateTime::currentDateTime();
@@ -501,8 +663,13 @@ bool AiSessionStore::dropTrailing(const QString &role, int chars)
     if (last.role != role)
         return false;
     last.text.chop(qMin(chars, last.text.size()));
+    if (session->messages.size() - 1 < session->archivedMessages)
+        resetArchive(*session);
     if (last.text.isEmpty())
         session->messages.removeLast();
+    if (session->archivedMessages > 0
+        && session->messages.size() <= session->archivedMessages)
+        resetArchive(*session);
     // This turn's answer was discarded (retry/fragment) and resume would bring it back, so start a new session
     session->externalSessionId.clear();
     session->updated = QDateTime::currentDateTime();

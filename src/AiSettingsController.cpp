@@ -19,7 +19,7 @@ ExternalCommandProvider::Config AiSettingsController::loadExternalConfig() const
     config.encoding =
         settings.value(QStringLiteral("ai/external/encoding"), QStringLiteral("utf-8")).toString();
     config.idleTimeoutSec =
-        settings.value(QStringLiteral("ai/external/idleTimeout"), 300).toInt();
+        settings.value(QStringLiteral("ai/external/idleTimeout"), 600).toInt();
     config.timeoutSec = settings.value(QStringLiteral("ai/external/timeout"), 1800).toInt();
     config.requestMode =
         settings.value(QStringLiteral("ai/external/requestMode"), QStringLiteral("jsonl")).toString();
@@ -42,10 +42,11 @@ ExternalCommandProvider::Config AiSettingsController::loadExternalConfig() const
     // the idle timeout already detects a stall, so raise them to the new default
     if (config.timeoutSec == 120 || config.timeoutSec == 600)
         config.timeoutSec = 1800;
-    // The old idle-timeout default of 120 s is too short for agent tasks (no events during long
-    // thinking or code reading); raise it to 300 s and keep requiring continuous silence to call it stuck
-    if (config.idleTimeoutSec == 120)
-        config.idleTimeoutSec = 300;
+    // The old idle-timeout defaults of 120/300 s are too short for agent tasks: first token/prefill
+    // for million-token contexts can exceed 5 minutes; raise both to 600 s and keep requiring
+    // continuous silence to call it stuck
+    if (config.idleTimeoutSec == 120 || config.idleTimeoutSec == 300)
+        config.idleTimeoutSec = 600;
     const QString sandboxMode = settings.value(QStringLiteral("ai/external/sandboxMode")).toString();
     if (!sandboxMode.isEmpty()) {
         config.sandboxMode = ExternalCommandProvider::Config::sandboxModeFromName(sandboxMode);

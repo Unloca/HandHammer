@@ -3271,13 +3271,35 @@ void AgentLoop::processSseLine(const QByteArray &line)
         m_usagePromptTokens += promptTokens;
         m_usageCompletionTokens += completionTokens;
         m_usageTotalTokens += usage.value(QStringLiteral("total_tokens")).toInt();
+        // Cache hits come both as OpenAI's nested field and as DeepSeek's flat one. DeepSeek
+        // returns both with the same value, so adding them would double the hit rate; take the
+        // maximum of the same data here.
+        // cachedTokens must be computed first: the per-round detail below carries this round's
+        // hit rate.
+        const int cachedTokens = qMax(
+            usage.value(QStringLiteral("prompt_tokens_details"))
+                .toObject()
+                .value(QStringLiteral("cached_tokens"))
+                .toInt(),
+            usage.value(QStringLiteral("prompt_cache_hit_tokens")).toInt());
+        m_usageCachedTokens += cachedTokens;
         // Record the full context size of each round's request: total prompt_tokens only shows how
         // much was spent, while this detail shows where growth starts. Only the last usage fragment
         // of a round is kept.
+        // The hit rate must also be computed per round: stubOldToolResults / compactOldAssistantText
+        // rewrite the middle of the history, invalidating the server-side prefix cache from the
+        // rewrite point onwards. Only the per-round cache_hit_pct drop can locate which round's
+        // compaction ate the cache; the session-wide hit rate at the end cannot.
         if (promptTokens > 0 || completionTokens > 0) {
+            const double cacheHitPct = promptTokens > 0
+                                           ? 100.0 * static_cast<double>(cachedTokens)
+                                                 / static_cast<double>(promptTokens)
+                                           : 0.0;
             QJsonObject entry{{QStringLiteral("round"), m_round},
                               {QStringLiteral("prompt_tokens"), promptTokens},
-                              {QStringLiteral("completion_tokens"), completionTokens}};
+                              {QStringLiteral("completion_tokens"), completionTokens},
+                              {QStringLiteral("cached_tokens"), cachedTokens},
+                              {QStringLiteral("cache_hit_pct"), cacheHitPct}};
             if (!m_roundUsage.isEmpty()
                 && m_roundUsage.last().toObject().value(QStringLiteral("round")).toInt()
                        == m_round) {
@@ -3286,16 +3308,6 @@ void AgentLoop::processSseLine(const QByteArray &line)
                 m_roundUsage.append(entry);
             }
         }
-        // Cache hits come both as OpenAI's nested field and as DeepSeek's flat one. DeepSeek
-        // returns both with the same value, so adding them would double the hit rate; take the
-        // maximum of the same data here.
-        const int cachedTokens = qMax(
-            usage.value(QStringLiteral("prompt_tokens_details"))
-                .toObject()
-                .value(QStringLiteral("cached_tokens"))
-                .toInt(),
-            usage.value(QStringLiteral("prompt_cache_hit_tokens")).toInt());
-        m_usageCachedTokens += cachedTokens;
         // Budget error is measurable: compare estimate and actual server usage once per round.
         if (promptTokens > 0 && !m_estimateLogged && m_lastEstimatedPromptTokens > 0) {
             m_estimateLogged = true;
@@ -3306,6 +3318,16 @@ void AgentLoop::processSseLine(const QByteArray &line)
                    "error_pct=%.1f tokenizer=%s",
                    m_round, static_cast<long long>(m_lastEstimatedPromptTokens), promptTokens,
                    errorPercent, qUtf8Printable(m_tokenEstimator.spec().name));
+        }
+        // Adaptive calibration sits outside m_estimateLogged: that is a "log only once" switch,
+        // but calibration must follow the real prompt_tokens every round, otherwise one anomalous
+        // usage sample in the first round would skew the estimate long-term. qBound clamps the
+        // per-round factor, so the estimate/actual feedback loop converges stably.
+        if (promptTokens > 0 && m_lastEstimatedPromptTokens > 0
+            && m_tokenEstimator.spec().isHeuristic()) {
+            const double ratio = static_cast<double>(promptTokens)
+                                 / static_cast<double>(m_lastEstimatedPromptTokens);
+            m_tokenEstimator.setScale(qBound(0.75, m_tokenEstimator.scale() * ratio, 2.0));
         }
     }
 

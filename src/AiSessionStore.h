@@ -69,6 +69,10 @@ struct AiSession
     QString aiBackend;
     QString aiProfileId;
     QString aiModel;
+    // Number of prefix messages archived to the sidecar file: messages[0..archivedMessages)
+    // are still kept in memory but no longer written to the main session file, which only
+    // writes the active tail after them (see AiSessionStore::save).
+    int archivedMessages = 0;
     QVector<AiSessionMessage> messages;
 
     QString derivedTitle() const; // empty string with no user messages; the UI picks the placeholder
@@ -136,6 +140,11 @@ public:
     const AiSession *current() const;
 
 private:
+    // Archive sidecar path: <session file>.archive/<sessionId>.jsonl
+    QString archivePathFor(const QString &sessionId) const;
+    // Discard a session's archive: delete the sidecar file and reset archivedMessages to 0
+    void resetArchive(AiSession &session) const;
+
     QString m_filePath = defaultFilePath();
     QVector<AiSession> m_sessions;
     int m_current = -1;

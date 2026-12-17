@@ -47,6 +47,13 @@ public:
     void setSpec(const TokenizerSpec &spec) { m_spec = spec; }
     TokenizerSpec spec() const { return m_spec; }
 
+    // Adaptive calibration factor: actual server prompt_tokens / heuristic estimate. Token
+    // density for different models and corpora (JSON, code, chat template overhead) can
+    // deviate from the base weights by 25%+, so callers update this after reading usage.
+    // The default 1.0 keeps the base estimate.
+    double scale() const { return m_scale; }
+    void setScale(double scale) { m_scale = scale > 0.0 ? scale : 1.0; }
+
     TokenBreakdown analyze(const QString &text) const;
     qint64 estimate(const QString &text) const { return analyze(text).tokens; }
     // Estimate after decoding as UTF-8; invalid byte sequences count as "other".
@@ -54,6 +61,7 @@ public:
 
 private:
     TokenizerSpec m_spec;
+    double m_scale = 1.0;
 };
 
 // Convert a configured tokenizer name into a spec. Empty or unknown values fall back to heuristic.

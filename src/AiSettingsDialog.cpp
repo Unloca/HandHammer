@@ -518,7 +518,7 @@ void AiSettingsDialog::setConfig(const ExternalCommandProvider::Config &config)
     m_commandEdit->setText(config.command);
     m_workDirEdit->setText(config.workingDir);
     m_timeoutSpin->setValue(config.timeoutSec > 0 ? config.timeoutSec : 1800);
-    m_idleTimeoutSpin->setValue(config.idleTimeoutSec > 0 ? config.idleTimeoutSec : 300);
+    m_idleTimeoutSpin->setValue(config.idleTimeoutSec > 0 ? config.idleTimeoutSec : 600);
     m_encodingBox->setCurrentIndex(
         config.encoding.compare(QLatin1String("local8bit"), Qt::CaseInsensitive) == 0 ? 1 : 0);
     int modeIndex = 0;

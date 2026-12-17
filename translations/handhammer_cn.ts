@@ -1401,6 +1401,10 @@ If you are not sure the current network is safe, switch to a trusted network and
         <translation>测试通过</translation>
     </message>
     <message>
+        <source>[Show %1 earlier messages (%2 earlier messages in total)](session:older)</source>
+        <translation>[显示更早的 %1 条消息（共 %2 条更早消息）](session:older)</translation>
+    </message>
+    <message>
         <source>Rename session</source>
         <translation>重命名会话</translation>
     </message>
@@ -2336,6 +2340,10 @@ Exported at: %2
         <translation>命令异常结束（退出码 %1）</translation>
     </message>
     <message>
+        <source>The traecli session ended unexpectedly</source>
+        <translation>traecli 会话意外结束</translation>
+    </message>
+    <message>
         <source>traecli did not finish this turn; it may have failed during a tool call</source>
         <translation>traecli 本轮未完成，可能在工具调用阶段失败</translation>
     </message>
@@ -2344,12 +2352,28 @@ Exported at: %2
         <translation>traecli 没有返回最终回答（可能因本机沙箱不可用而无法读取文件），请勾选「附带当前文件」后重试。</translation>
     </message>
     <message>
-        <source>Execution timed out (over %1 seconds accumulated outside tool execution)</source>
-        <translation>执行超时（工具执行以外累计超过 %1 秒）</translation>
+        <source>Request hit a transient network/sign-in error; retrying once automatically in %1 seconds: %2</source>
+        <translation>请求遇到临时网络/登录错误，%1 秒后自动重试一次：%2</translation>
     </message>
     <message>
-        <source>Timed out (no output for over %1 s)</source>
-        <translation>执行超时（超过 %1 秒没有任何输出）</translation>
+        <source>This round was interrupted by a timeout; resuming the traecli session automatically in %1 seconds (%2)</source>
+        <translation>本轮因超时中断，%1 秒后自动续接 traecli 会话继续（%2）</translation>
+    </message>
+    <message>
+        <source>Execution timed out (over %1 seconds accumulated outside tool execution; last event: %2)</source>
+        <translation>执行超时（工具执行以外累计超过 %1 秒；最后事件：%2）</translation>
+    </message>
+    <message>
+        <source>None</source>
+        <translation>无</translation>
+    </message>
+    <message>
+        <source>; already auto-resumed once, not resuming again</source>
+        <translation>；已自动续跑过一次，不再续跑</translation>
+    </message>
+    <message>
+        <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round)</source>
+        <translation>执行超时（超过 %1 秒没有任何输出；最后事件：%2；未完成工具：%3；本轮已运行 %4 秒）</translation>
     </message>
 </context>
 <context>
@@ -2841,6 +2865,14 @@ Once confirmed, the changes are written to disk immediately and the AI can keep 
     <message>
         <source>Input per round: %1 (peak %2 tokens)</source>
         <translation>逐轮输入：%1（峰值 %2 tokens）</translation>
+    </message>
+    <message>
+        <source>Cache hit per round: %1%</source>
+        <translation>逐轮缓存命中：%1%</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points; history compaction likely broke the prefix cache)</source>
+        <translation>（第%1轮回落 %2 个百分点，疑为历史压缩吃掉了前缀缓存）</translation>
     </message>
     <message>
         <source>Run suspended</source>

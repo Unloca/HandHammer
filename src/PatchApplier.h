@@ -60,8 +60,9 @@ public:
     // Invalidate the AgentLoop tool result cache when staging changes (so read_file returns no stale content).
     void setInvalidateCache(std::function<void()> fn) { m_invalidateCache = std::move(fn); }
 
-    // C4-1: after staging C/C++ files, run a -fsyntax-only check automatically.
-    // The checker is injected by the caller (usually Diagnostics::check); the module does not use a compiler directly.
+    // C4-1: after staging C/C++ or Python files, run a syntax check automatically
+    // (C/C++ via -fsyntax-only, Python via compile()). The checker is injected by the
+    // caller (usually Diagnostics::check); the module does not use a compiler directly.
     using SyntaxChecker = std::function<QJsonObject(const QString &relativePath)>;
     void setSyntaxChecker(SyntaxChecker checker) { m_syntaxChecker = std::move(checker); }
     void setVerifyPatches(bool enabled) { m_verifyPatches = enabled; }

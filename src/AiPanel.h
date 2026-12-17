@@ -168,6 +168,7 @@ private:
     void updateBackendSettingsButton(); // refresh button text and tooltip for the current backend
     void rebuildOutput();      // timed refresh entry: replace only the tail if structure is unchanged, else rebuild
     void renderOutput();       // rebuild the whole document (render only, no save)
+    void showOlderMessages();  // output paging: load one more page of earlier messages
     void updateTail();         // replace only the document tail of the last message (fast streaming path)
     void scheduleRerender();   // coalesce consecutive chunks so streaming does not rebuild the document repeatedly
     void scheduleSave();       // coalesce consecutive changes so streaming does not save per frame
@@ -255,6 +256,8 @@ private:
     // Streaming render state: after a full rebuild, remember where the growable tail starts and
     // how many messages were written; later chunks replace only that tail instead of calling
     // setHtml on the whole document (the root cause of full-screen flicker).
+    static constexpr int kMessagePageSize = 200; // messages rendered/loaded per page in the output
+    int m_visibleMessageCount = kMessagePageSize; // how many recent messages are currently rendered
     int m_tailStart = 0;              // start offset of the last message in the document
     int m_renderedMessageCount = -1;  // number of messages written by the last rebuild
     quint32 m_renderedPrefixHash = 0; // fingerprint of finalized messages: catches a prefix change at equal count
