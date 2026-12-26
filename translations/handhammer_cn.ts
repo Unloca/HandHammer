@@ -1534,6 +1534,22 @@ Exported at: %2
         <source> · Cache hits %1 (%2%)</source>
         <translation> · 缓存命中 %1（%2%）</translation>
     </message>
+    <message>
+        <source>Running in background</source>
+        <translation>后台运行中</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <source>Background task</source>
+        <translation>后台任务</translation>
+    </message>
+    <message>
+        <source>tokens %1</source>
+        <translation>tokens %1</translation>
+    </message>
 </context>
 <context>
     <name>AiSettingsDialog</name>
@@ -2374,6 +2390,78 @@ Exported at: %2
     <message>
         <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round)</source>
         <translation>执行超时（超过 %1 秒没有任何输出；最后事件：%2；未完成工具：%3；本轮已运行 %4 秒）</translation>
+    </message>
+    <message>
+        <source>Session established</source>
+        <translation>会话已建立</translation>
+    </message>
+    <message>
+        <source>Usage record received</source>
+        <translation>收到用量记录</translation>
+    </message>
+    <message>
+        <source>This turn completed</source>
+        <translation>本轮已结束</translation>
+    </message>
+    <message>
+        <source>This turn failed</source>
+        <translation>本轮失败</translation>
+    </message>
+    <message>
+        <source>Started running a command</source>
+        <translation>开始执行命令</translation>
+    </message>
+    <message>
+        <source>Command completed</source>
+        <translation>命令执行完成</translation>
+    </message>
+    <message>
+        <source>Started modifying files</source>
+        <translation>开始修改文件</translation>
+    </message>
+    <message>
+        <source>File changes completed</source>
+        <translation>文件修改完成</translation>
+    </message>
+    <message>
+        <source>Reply received</source>
+        <translation>收到回复</translation>
+    </message>
+    <message>
+        <source>Model is thinking</source>
+        <translation>模型正在思考</translation>
+    </message>
+    <message>
+        <source>Background task notification</source>
+        <translation>后台任务通知</translation>
+    </message>
+    <message>
+        <source>Consumed tokens %1 (input %2 / output %3) · %4 model calls · %5 tools · %6 seconds elapsed</source>
+        <translation>已消耗 tokens %1（输入 %2 / 输出 %3）· 模型调用 %4 次 · 工具 %5 次 · 已运行 %6 秒</translation>
+    </message>
+    <message>
+        <source>%1 consecutive tool calls without any file change; if this turn times out, it will not auto-resume</source>
+        <translation>已连续执行 %1 次工具调用却没有改动任何文件；若本轮超时，将不再自动续跑</translation>
+    </message>
+    <message>
+        <source>%1 consecutive tool calls with no file changes; treating this as spinning in place and not auto-resuming (to avoid burning more tokens)</source>
+        <translation>已连续 %1 次工具调用没有任何文件改动，判定为原地排查，不再自动续跑（以免继续消耗 token）</translation>
+    </message>
+    <message>
+        <source>Execution timed out (over %1 seconds accumulated outside tool execution; last event: %2; %3)</source>
+        <translation>执行超时（工具执行以外累计超过 %1 秒；最后事件：%2；%3）</translation>
+    </message>
+    <message>
+        <source>. Send &quot;Continue&quot; to keep going</source>
+        <translation>。如需继续请发送“继续”</translation>
+    </message>
+    <message>
+        <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round; %5)</source>
+        <translation>执行超时（超过 %1 秒没有任何输出；最后事件：%2；未完成工具：%3；本轮已运行 %4 秒；%5）</translation>
+    </message>
+    <message>
+        <source>Tool execution timed out (no completion event after over %1 seconds; last event: %2; %3)</source>
+        <translation>工具执行超时（超过 %1 秒仍未收到工具完成事件；最后事件：%2；%3）</translation>
     </message>
 </context>
 <context>
@@ -4185,6 +4273,30 @@ Quit anyway?</source>
     <message>
         <source>Keep waiting</source>
         <translation>继续等待</translation>
+    </message>
+    <message>
+        <source>Repeated targets %1 times (%2 KB)</source>
+        <translation>语义重复 %1 次（%2 KB）</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points)</source>
+        <translation>（第%1轮回落 %2 个百分点）</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points, matching the history compaction recorded for that round)</source>
+        <translation>（第%1轮回落 %2 个百分点，与同轮历史压缩记录吻合）</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points: that round has a history compaction record, but the prefix cache was mostly preserved, so the drop comes mainly from new content)</source>
+        <translation>（第%1轮回落 %2 个百分点：同轮有历史压缩记录，但缓存前缀基本保留，回落主要来自新增内容）</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points: input grew from %3 to %4 tokens; new content diluted the hit rate, with no history compaction)</source>
+        <translation>（第%1轮回落 %2 个百分点：输入由 %3 增至 %4 tokens，新增内容摊薄了命中率，未发生历史压缩）</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points: the cached prefix shrank without a history compaction record for that round; aged tool results or other prefix rewrites may be responsible)</source>
+        <translation>（第%1轮回落 %2 个百分点：缓存前缀变短，但无同轮历史压缩记录，可能是旧工具结果老化或其他前缀改写）</translation>
     </message>
 </context>
 <context>

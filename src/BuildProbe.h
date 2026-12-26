@@ -28,7 +28,7 @@ QStringList buildArguments(const BuildProbeResult &probe, const QString &target)
 // CTest command in argv form. An empty regex runs all tests.
 QStringList testArguments(const QString &regex);
 
-// Join argv back into a displayable, allowlist-matchable command line; quote arguments containing spaces.
+// Join argv back into a displayable, allowlist-matchable command line: arguments containing whitespace, quotes, backslashes or shell operators are double-quoted and escaped.
 QString joinCommandLine(const QStringList &arguments);
 
 #endif // BUILDPROBE_H

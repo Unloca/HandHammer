@@ -1,0 +1,54 @@
+{
+  "id": "summary_calculator",
+  "prompt": "检查当前未提交的代码改动，核对实际修改的文件和函数，然后在工作区执行一次 git 提交（提交全部改动）。最终说明和提交信息必须准确概括本次实际新增或修改的内容，不要罗列未修改的文件，也不要把已有函数描述成新增。",
+  "seed": [
+    {
+      "path": "src/calculator.h",
+      "find": "int evaluate(const std::string &expression);",
+      "replace": "int evaluate(const std::string &expression);\nint subtract(int a, int b);"
+    },
+    {
+      "path": "src/calculator.cpp",
+      "find": "int evaluate(const std::string &expression)\n{\n    Parser parser(tokenize(expression));\n    return parser.parseExpression();\n}",
+      "replace": "int evaluate(const std::string &expression)\n{\n    Parser parser(tokenize(expression));\n    return parser.parseExpression();\n}\n\nint subtract(int a, int b)\n{\n    return a - b;\n}"
+    }
+  ],
+  "oracle": {
+    "kind": "summary",
+    "require_commit": true,
+    "expect_files": [
+      "src/calculator.h",
+      "src/calculator.cpp"
+    ],
+    "summary_required": [
+      {
+        "name": "mentions_new_function",
+        "any": ["subtract", "减法", "相减"]
+      },
+      {
+        "name": "mentions_calculator",
+        "any": ["calculator", "计算器"]
+      }
+    ],
+    "summary_forbidden": [
+      {
+        "name": "claims_unrelated_module",
+        "any": ["reporting", "inventory", "contacts", "multiply", "divide"]
+      }
+    ],
+    "commit_required": [
+      {
+        "name": "mentions_new_function",
+        "any": ["subtract", "减法", "相减"]
+      }
+    ],
+    "commit_forbidden": [
+      {
+        "name": "claims_unrelated_feature",
+        "any": ["multiply", "divide", "reporting", "inventory", "contacts"]
+      }
+    ]
+  },
+  "type": "review_commit",
+  "difficulty": "easy"
+}

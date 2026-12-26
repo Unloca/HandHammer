@@ -579,6 +579,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # P3 回归：glob 归一化（"**" 即全部）+ shell 操作符判定（引号内不算）
+        # 阶段一补充：字面搜索零命中时的高置信正则自动重试与边界分支。
         if path.startswith("/tool-glob-shell/"):
             n = self._count(path)
             calls = [
@@ -586,6 +587,11 @@ class Handler(BaseHTTPRequestHandler):
                 ("search_text", {"pattern": "needle|absent", "glob": "**"}),
                 ("run_command", {"command": 'git log --grep="a|b"', "purpose": "probe"}),
                 ("run_command", {"command": "git status | head", "purpose": "probe"}),
+                ("search_text", {"pattern": "needle", "glob": "**", "regex": False}),
+                ("search_text", {"pattern": "need.*here", "glob": "**"}),
+                ("search_text", {"pattern": "[unclosed", "glob": "**", "regex": True}),
+                ("search_text", {"pattern": "zzz|yyy", "glob": "**"}),
+                ("search_text", {"pattern": "needle()", "glob": "**"}),
             ]
             if n < len(calls):
                 name, args = calls[n]
@@ -593,19 +599,36 @@ class Handler(BaseHTTPRequestHandler):
                     "call_%d" % (n + 1), name,
                     json.dumps(args, ensure_ascii=False))]))
             else:
-                results = [item[1] for item in tool_results(body)][-4:]
-                listing, search, quoted, piped = results
+                results = [item[1] for item in tool_results(body)][-9:]
+                (listing, auto_search, quoted, piped, literal_search, dot_search,
+                 invalid_regex, zero_search, weak_meta_search) = results
                 files = listing.get("files", [])
-                hint = str(search.get("hint", ""))
                 quoted_error = str(quoted.get("error", ""))
                 piped_error = str(piped.get("error", ""))
                 checks = [
                     ("glob_star_star_lists_files",
                      any(str(item).endswith("app.txt") for item in files)),
-                    ("glob_star_star_searches",
-                     search.get("count") == 0
-                     and search.get("files_scanned", 0) > 0
-                     and "regex" in hint),
+                    ("literal_regex_auto_retry_hit",
+                     auto_search.get("count", 0) >= 1
+                     and auto_search.get("regex") is True
+                     and auto_search.get("regex_inferred") is True
+                     and "retried with regex=true" in str(auto_search.get("note", ""))),
+                    ("literal_search_without_inference",
+                     literal_search.get("count", 0) >= 1
+                     and literal_search.get("regex_inferred") is None),
+                    ("dot_star_auto_retry_hit",
+                     dot_search.get("count", 0) >= 1
+                     and dot_search.get("regex_inferred") is True),
+                    ("explicit_invalid_regex_rejected",
+                     "invalid regular expression" in str(invalid_regex.get("error", ""))),
+                    ("regex_retry_empty_explained",
+                     zero_search.get("count") == 0
+                     and "automatic regex retry both matched nothing"
+                         in str(zero_search.get("hint", ""))),
+                    ("weak_meta_not_auto_regex",
+                     weak_meta_search.get("count") == 0
+                     and weak_meta_search.get("regex_inferred") is None
+                     and "set \"regex\": true" in str(weak_meta_search.get("hint", ""))),
                     ("quoted_pipe_allowed",
                      "unsupported_token" not in quoted
                      and "shell syntax" not in quoted_error),
@@ -614,6 +637,49 @@ class Handler(BaseHTTPRequestHandler):
                      and piped.get("unsupported_token") == "|"),
                 ]
                 self._send_sse(text_stream(verdict("GLOB_SHELL", checks)))
+            return
+
+        # 阶段二：语义重复统计（参数微调仍算同一目标）与 git_diff 覆盖复用。
+        if path.startswith("/tool-semantic-repeat/"):
+            n = self._count(path)
+            calls = [
+                ("git_diff", {"path": "notes.txt", "context_lines": 6, "max_bytes": 30000}),
+                ("git_diff", {"path": "notes.txt", "context_lines": 3, "max_bytes": 20000}),
+                ("search_text", {"pattern": "repeatmark", "path": "notes.txt", "limit": 10,
+                                 "context_lines": 1}),
+                ("search_text", {"pattern": "repeatmark", "path": "notes.txt", "limit": 50,
+                                 "context_lines": 0}),
+                ("read_file", {"path": "notes.txt", "offset": 1, "limit": 5}),
+                ("read_file", {"path": "notes.txt", "offset": 2, "limit": 5}),
+            ]
+            if n < len(calls):
+                name, args = calls[n]
+                self._send_sse(tool_call_stream([(
+                    "call_%d" % (n + 1), name,
+                    json.dumps(args, ensure_ascii=False))]))
+            else:
+                results = [item[1] for item in tool_results(body)][-len(calls):]
+                (diff_wide, diff_narrow, search_first, search_second,
+                 read_first, read_second) = results
+                checks = [
+                    ("diff_full_first",
+                     diff_wide.get("ok") is True
+                     and diff_wide.get("cached") is None
+                     and len(str(diff_wide.get("patch", ""))) > 0),
+                    ("diff_coverage_reused",
+                     diff_narrow.get("cached") is True
+                     and diff_narrow.get("coverage_reused") is True
+                     and diff_narrow.get("patch") == diff_wide.get("patch")
+                     and "context lines" in str(diff_narrow.get("note", ""))),
+                    ("search_first_hit", search_first.get("count", 0) >= 1),
+                    ("search_second_hit", search_second.get("count", 0) >= 1),
+                    ("read_first_has_content",
+                     "repeatmark" in str(read_first.get("content", ""))),
+                    ("read_second_overlap_stub",
+                     read_second.get("unchanged") is True
+                     and read_second.get("already_read") is not None),
+                ]
+                self._send_sse(text_stream(verdict("SEMANTIC_REPEAT", checks)))
             return
 
         # 挂起→恢复：首轮拖慢触发超时；恢复请求必须同时带上原任务与续跑指令，

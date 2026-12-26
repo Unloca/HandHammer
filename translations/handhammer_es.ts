@@ -1534,6 +1534,22 @@ Exportado el: %2
         <source> · Cache hits %1 (%2%)</source>
         <translation> · Aciertos de caché %1 (%2 %)</translation>
     </message>
+    <message>
+        <source>Running in background</source>
+        <translation>Ejecutándose en segundo plano</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>Estado</translation>
+    </message>
+    <message>
+        <source>Background task</source>
+        <translation>Tarea en segundo plano</translation>
+    </message>
+    <message>
+        <source>tokens %1</source>
+        <translation>tokens %1</translation>
+    </message>
 </context>
 <context>
     <name>AiSettingsDialog</name>
@@ -2374,6 +2390,78 @@ Exportado el: %2
     <message>
         <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round)</source>
         <translation>Tiempo de ejecución agotado (sin salida durante más de %1 segundos; último evento: %2; herramientas sin terminar: %3; %4 segundos transcurridos en esta ronda)</translation>
+    </message>
+    <message>
+        <source>Session established</source>
+        <translation>Sesión establecida</translation>
+    </message>
+    <message>
+        <source>Usage record received</source>
+        <translation>Registro de uso recibido</translation>
+    </message>
+    <message>
+        <source>This turn completed</source>
+        <translation>Esta ronda ha finalizado</translation>
+    </message>
+    <message>
+        <source>This turn failed</source>
+        <translation>Esta ronda ha fallado</translation>
+    </message>
+    <message>
+        <source>Started running a command</source>
+        <translation>Comenzando a ejecutar un comando</translation>
+    </message>
+    <message>
+        <source>Command completed</source>
+        <translation>Comando completado</translation>
+    </message>
+    <message>
+        <source>Started modifying files</source>
+        <translation>Comenzando a modificar archivos</translation>
+    </message>
+    <message>
+        <source>File changes completed</source>
+        <translation>Cambios en archivos completados</translation>
+    </message>
+    <message>
+        <source>Reply received</source>
+        <translation>Respuesta recibida</translation>
+    </message>
+    <message>
+        <source>Model is thinking</source>
+        <translation>El modelo está pensando</translation>
+    </message>
+    <message>
+        <source>Background task notification</source>
+        <translation>Notificación de tarea en segundo plano</translation>
+    </message>
+    <message>
+        <source>Consumed tokens %1 (input %2 / output %3) · %4 model calls · %5 tools · %6 seconds elapsed</source>
+        <translation>Tokens consumidos %1 (entrada %2 / salida %3) · %4 llamadas al modelo · %5 herramientas · %6 segundos transcurridos</translation>
+    </message>
+    <message>
+        <source>%1 consecutive tool calls without any file change; if this turn times out, it will not auto-resume</source>
+        <translation>%1 llamadas consecutivas a herramientas sin cambiar ningún archivo; si esta ronda agota el tiempo, no se reanudará automáticamente</translation>
+    </message>
+    <message>
+        <source>%1 consecutive tool calls with no file changes; treating this as spinning in place and not auto-resuming (to avoid burning more tokens)</source>
+        <translation>%1 llamadas consecutivas a herramientas sin ningún cambio en archivos; se considera un bucle sin avance y no se reanudará automáticamente (para no consumir más tokens)</translation>
+    </message>
+    <message>
+        <source>Execution timed out (over %1 seconds accumulated outside tool execution; last event: %2; %3)</source>
+        <translation>Tiempo de ejecución agotado (más de %1 segundos acumulados fuera de la ejecución de herramientas; último evento: %2; %3)</translation>
+    </message>
+    <message>
+        <source>. Send &quot;Continue&quot; to keep going</source>
+        <translation>. Envía «Continuar» para seguir</translation>
+    </message>
+    <message>
+        <source>Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools: %3; %4 seconds elapsed this round; %5)</source>
+        <translation>Tiempo de ejecución agotado (sin salida durante más de %1 segundos; último evento: %2; herramientas sin terminar: %3; %4 segundos transcurridos en esta ronda; %5)</translation>
+    </message>
+    <message>
+        <source>Tool execution timed out (no completion event after over %1 seconds; last event: %2; %3)</source>
+        <translation>Tiempo de ejecución de herramienta agotado (sin evento de finalización tras más de %1 segundos; último evento: %2; %3)</translation>
     </message>
 </context>
 <context>
@@ -4185,6 +4273,30 @@ Quit anyway?</source>
     <message>
         <source>Keep waiting</source>
         <translation>Seguir esperando</translation>
+    </message>
+    <message>
+        <source>Repeated targets %1 times (%2 KB)</source>
+        <translation>Objetivos repetidos %1 veces (%2 KB)</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points)</source>
+        <translation>(la ronda %1 cayó %2 puntos porcentuales)</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points, matching the history compaction recorded for that round)</source>
+        <translation>(la ronda %1 cayó %2 puntos porcentuales, en línea con la compactación del historial registrada en esa ronda)</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points: that round has a history compaction record, but the prefix cache was mostly preserved, so the drop comes mainly from new content)</source>
+        <translation>(la ronda %1 cayó %2 puntos porcentuales: esa ronda tiene un registro de compactación del historial, pero la caché de prefijo se conservó en gran parte, por lo que la caída se debe sobre todo al contenido nuevo)</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points: input grew from %3 to %4 tokens; new content diluted the hit rate, with no history compaction)</source>
+        <translation>(la ronda %1 cayó %2 puntos porcentuales: la entrada creció de %3 a %4 tokens; el contenido nuevo diluyó la tasa de acierto y no hubo compactación del historial)</translation>
+    </message>
+    <message>
+        <source> (round %1 dropped %2 percentage points: the cached prefix shrank without a history compaction record for that round; aged tool results or other prefix rewrites may be responsible)</source>
+        <translation>(la ronda %1 cayó %2 puntos porcentuales: el prefijo en caché se acortó sin un registro de compactación del historial en esa ronda; puede deberse al envejecimiento de resultados de herramientas u otras reescrituras del prefijo)</translation>
     </message>
 </context>
 <context>

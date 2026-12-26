@@ -744,6 +744,9 @@ static void checkDuplicateStatsScenario(const QString &baseUrl)
     roundtrip.runId = QStringLiteral("metrics_roundtrip");
     roundtrip.externalWrites = 3;
     roundtrip.privilegedCalls = 2;
+    roundtrip.repeatedTargetCalls = 4;
+    roundtrip.repeatedTargetBytes = 8192;
+    roundtrip.overlapReadBytes = 2048;
     check(store.save(roundtrip, &error),
           QStringLiteral("成本指标：写入往返快照（%1）").arg(error));
     RunRecord loaded;
@@ -753,6 +756,12 @@ static void checkDuplicateStatsScenario(const QString &baseUrl)
           QStringLiteral("成本指标：external_writes/privileged_calls 往返一致（= %1 / %2）")
               .arg(loaded.externalWrites)
               .arg(loaded.privilegedCalls));
+    check(loaded.repeatedTargetCalls == 4 && loaded.repeatedTargetBytes == 8192
+              && loaded.overlapReadBytes == 2048,
+          QStringLiteral("成本指标：语义重复字段往返一致（= %1 / %2 / %3）")
+              .arg(loaded.repeatedTargetCalls)
+              .arg(loaded.repeatedTargetBytes)
+              .arg(loaded.overlapReadBytes));
 }
 
 // P2-3：诊断性非零退出按工具语义解释，真实失败保持为空（仍计入错误）。

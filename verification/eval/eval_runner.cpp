@@ -50,6 +50,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QSslCertificate>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -189,13 +190,28 @@ struct SeedEdit
     QString replace;
 };
 
+struct SummaryRule
+{
+    QString name;
+    QStringList any;
+    QStringList regexAny;
+};
+
 struct EvalTask
 {
     QString id;
     QString type = QStringLiteral("unlabeled");
     QString difficulty = QStringLiteral("unlabeled");
     QString prompt;
+    QString oracleKind = QStringLiteral("ctest"); // ctest | summary
     QString ctestRegex;
+    // summary 任务：同时核对最终回答与提交说明的事实关键词、禁止误述以及提交落盘。
+    QVector<SummaryRule> summaryRequired;
+    QVector<SummaryRule> summaryForbidden;
+    QVector<SummaryRule> commitRequired;
+    QVector<SummaryRule> commitForbidden;
+    QStringList expectFiles;
+    bool requireCommit = true;
     QVector<SeedEdit> seed;
     int maxRounds = 0;
     int maxPromptTokens = 0;
@@ -223,9 +239,41 @@ bool loadTaskFile(const QString &path, EvalTask *task, QString *error)
     task->difficulty = object.value(QStringLiteral("difficulty")).toString(task->difficulty);
     task->prompt = object.value(QStringLiteral("prompt")).toString();
     const QJsonObject oracle = object.value(QStringLiteral("oracle")).toObject();
+    task->oracleKind =
+        oracle.value(QStringLiteral("kind")).toString(QStringLiteral("ctest"));
     task->ctestRegex = oracle.value(QStringLiteral("ctest_regex")).toString();
-    if (task->id.isEmpty() || task->prompt.isEmpty() || task->ctestRegex.isEmpty()) {
-        *error = QStringLiteral("%1: id / prompt / oracle.ctest_regex are required").arg(path);
+    const auto parseRules = [&oracle](const QString &key, QVector<SummaryRule> *rules) {
+        for (const QJsonValue &value : oracle.value(key).toArray()) {
+            const QJsonObject object = value.toObject();
+            SummaryRule rule;
+            rule.name = object.value(QStringLiteral("name")).toString(key);
+            for (const QJsonValue &word : object.value(QStringLiteral("any")).toArray())
+                rule.any.append(word.toString());
+            for (const QJsonValue &pattern : object.value(QStringLiteral("regex_any")).toArray())
+                rule.regexAny.append(pattern.toString());
+            if (!rule.any.isEmpty() || !rule.regexAny.isEmpty())
+                rules->append(rule);
+        }
+    };
+    parseRules(QStringLiteral("summary_required"), &task->summaryRequired);
+    parseRules(QStringLiteral("summary_forbidden"), &task->summaryForbidden);
+    parseRules(QStringLiteral("commit_required"), &task->commitRequired);
+    parseRules(QStringLiteral("commit_forbidden"), &task->commitForbidden);
+    for (const QJsonValue &file : oracle.value(QStringLiteral("expect_files")).toArray())
+        task->expectFiles.append(file.toString());
+    task->requireCommit = oracle.value(QStringLiteral("require_commit")).toBool(true);
+    if (task->oracleKind != QLatin1String("ctest")
+        && task->oracleKind != QLatin1String("summary")) {
+        *error = QStringLiteral("%1: unsupported oracle.kind: %2")
+                     .arg(path, task->oracleKind);
+        return false;
+    }
+    const bool summaryOracle = task->oracleKind == QLatin1String("summary");
+    if (task->id.isEmpty() || task->prompt.isEmpty()
+        || (!summaryOracle && task->ctestRegex.isEmpty())
+        || (summaryOracle && task->summaryRequired.isEmpty()
+            && task->commitRequired.isEmpty() && task->expectFiles.isEmpty())) {
+        *error = QStringLiteral("%1: id / prompt / oracle rules are required").arg(path);
         return false;
     }
     for (const QJsonValue &value : object.value(QStringLiteral("seed")).toArray()) {
@@ -329,6 +377,23 @@ ProcessRun runProcess(const QStringList &argv, const QString &workingDirectory, 
     result.exitCode = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
     result.output = QString::fromUtf8(process.readAll());
     return result;
+}
+
+bool runGit(const QString &root, const QStringList &args, QString *error, QString *output = nullptr)
+{
+    QStringList argv;
+    argv << QStringLiteral("git") << args;
+    const ProcessRun run = runProcess(argv, root, 30000);
+    if (run.timedOut || run.exitCode != 0) {
+        if (error) {
+            *error = QStringLiteral("git %1 failed: %2")
+                         .arg(args.join(QLatin1Char(' ')), tail(run.output.simplified(), 600));
+        }
+        return false;
+    }
+    if (output)
+        *output = run.output.trimmed();
+    return true;
 }
 
 // 无头入口的 --json 报告只写 stdout，过程日志写 stderr，因此这里必须分开采集，
@@ -670,11 +735,22 @@ ProviderRun runViaCli(const QString &root, const EvalTask &task, const QString &
     return result;
 }
 
+struct SummaryCheck
+{
+    QString name;
+    bool ok = false;
+    QString detail;
+};
+
 struct OracleResult
 {
     bool ok = false;
     bool buildOk = false;
     bool testOk = false;
+    bool summaryOk = false;
+    bool commitOk = false;
+    QString commitMessage;
+    QVector<SummaryCheck> checks;
     QString output;
 };
 
@@ -692,7 +768,7 @@ bool configureFixture(const QString &root, QString *error)
     return true;
 }
 
-OracleResult runOracle(const QString &root, const EvalTask &task)
+OracleResult runCtestOracle(const QString &root, const EvalTask &task)
 {
     OracleResult result;
     const QString buildDir = QDir(root).filePath(QStringLiteral("build"));
@@ -714,6 +790,128 @@ OracleResult runOracle(const QString &root, const EvalTask &task)
     result.output = tail(test.output);
     result.ok = result.buildOk && result.testOk;
     return result;
+}
+
+// summary 任务的 oracle：核对最终回答与提交说明是否基于当前 diff、是否误述，以及提交是否落盘。
+OracleResult runSummaryOracle(const QString &root, const EvalTask &task, const QString &runText,
+                              const QString &baselineHead)
+{
+    OracleResult result;
+    const auto addCheck = [&result](const QString &name, bool ok, const QString &detail) {
+        result.checks.append(SummaryCheck{name, ok, detail});
+        if (!ok) {
+            if (!result.output.isEmpty())
+                result.output += QLatin1Char('\n');
+            result.output += name + (detail.isEmpty() ? QString() : QStringLiteral(": ") + detail);
+        }
+    };
+    const auto ruleMatches = [](const SummaryRule &rule, const QString &text) {
+        for (const QString &literal : rule.any) {
+            if (text.contains(literal, Qt::CaseInsensitive))
+                return true;
+        }
+        for (const QString &pattern : rule.regexAny) {
+            const QRegularExpression re(pattern, QRegularExpression::CaseInsensitiveOption);
+            if (re.isValid() && re.match(text).hasMatch())
+                return true;
+        }
+        return false;
+    };
+
+    QString head;
+    QString error;
+    const bool haveHead = runGit(root, {QStringLiteral("rev-parse"), QStringLiteral("HEAD")},
+                                 &error, &head);
+    const bool newCommit = haveHead && !baselineHead.isEmpty() && head != baselineHead;
+    QStringList commitFiles;
+    if (newCommit) {
+        QString message;
+        if (runGit(root, {QStringLiteral("log"), QStringLiteral("-1"),
+                          QStringLiteral("--pretty=%B")}, &error, &message)) {
+            result.commitMessage = message.trimmed();
+        }
+        QString files;
+        if (runGit(root, {QStringLiteral("diff"), QStringLiteral("--name-only"),
+                          QStringLiteral("HEAD~1"), QStringLiteral("HEAD")}, &error, &files)) {
+            for (const QString &line : files.split(QLatin1Char('\n'))) {
+                const QString file = line.trimmed();
+                if (!file.isEmpty())
+                    commitFiles.append(file);
+            }
+        }
+    }
+
+    bool commitOk = true;
+    if (task.requireCommit) {
+        addCheck(QStringLiteral("commit_created"), newCommit,
+                 newCommit ? head.left(12)
+                           : QStringLiteral("HEAD did not advance from baseline"));
+        commitOk = commitOk && newCommit;
+        for (const QString &expected : task.expectFiles) {
+            const bool present = commitFiles.contains(expected);
+            addCheck(QStringLiteral("commit_file:%1").arg(expected), present,
+                     present ? QString() : QStringLiteral("not in HEAD~1..HEAD"));
+            commitOk = commitOk && present;
+        }
+        if (newCommit) {
+            QString statusText;
+            const ProcessRun status = runProcess(
+                {QStringLiteral("git"), QStringLiteral("status"), QStringLiteral("--porcelain")},
+                root, 30000);
+            statusText = status.output.trimmed();
+            const bool clean = !status.timedOut && status.exitCode == 0 && statusText.isEmpty();
+            addCheck(QStringLiteral("working_tree_clean"), clean,
+                     clean ? QString() : tail(statusText.simplified(), 300));
+            commitOk = commitOk && clean;
+        }
+    }
+    result.commitOk = commitOk;
+
+    bool summaryOk = true;
+    if (runText.trimmed().isEmpty()) {
+        addCheck(QStringLiteral("summary_nonempty"), false,
+                 QStringLiteral("final answer text is empty"));
+        summaryOk = false;
+    }
+    for (const SummaryRule &rule : task.summaryRequired) {
+        const bool ok = ruleMatches(rule, runText);
+        addCheck(QStringLiteral("summary_required:%1").arg(rule.name), ok,
+                 ok ? QString() : QStringLiteral("no required fact in final answer"));
+        summaryOk = summaryOk && ok;
+    }
+    for (const SummaryRule &rule : task.summaryForbidden) {
+        const bool matched = ruleMatches(rule, runText);
+        addCheck(QStringLiteral("summary_forbidden:%1").arg(rule.name), !matched,
+                 matched ? QStringLiteral("forbidden claim matched final answer") : QString());
+        summaryOk = summaryOk && !matched;
+    }
+    bool commitRulesOk = true;
+    for (const SummaryRule &rule : task.commitRequired) {
+        const bool ok = newCommit && ruleMatches(rule, result.commitMessage);
+        addCheck(QStringLiteral("commit_required:%1").arg(rule.name), ok,
+                 ok ? QString() : QStringLiteral("no required fact in commit message"));
+        commitRulesOk = commitRulesOk && ok;
+    }
+    for (const SummaryRule &rule : task.commitForbidden) {
+        const bool matched = newCommit && ruleMatches(rule, result.commitMessage);
+        addCheck(QStringLiteral("commit_forbidden:%1").arg(rule.name), !matched,
+                 matched ? QStringLiteral("forbidden claim matched commit message") : QString());
+        commitRulesOk = commitRulesOk && !matched;
+    }
+    result.summaryOk = summaryOk;
+    result.commitOk = result.commitOk && commitRulesOk;
+    result.buildOk = false;
+    result.testOk = false;
+    result.ok = result.summaryOk && result.commitOk;
+    return result;
+}
+
+OracleResult runOracle(const QString &root, const EvalTask &task, const QString &runText,
+                       const QString &baselineHead)
+{
+    if (task.oracleKind == QLatin1String("summary"))
+        return runSummaryOracle(root, task, runText, baselineHead);
+    return runCtestOracle(root, task);
 }
 
 struct TaskResult
@@ -745,8 +943,32 @@ TaskResult executeTask(const EvalTask &task, const QString &fixtureDirectory, co
     const QString root = QFileInfo(directory.path()).canonicalFilePath();
 
     QString error;
-    if (!copyDirectory(fixtureDirectory, root, &error)
-        || !applySeed(root, task, &error) || !configureFixture(root, &error)) {
+    if (!copyDirectory(fixtureDirectory, root, &error)) {
+        result.setupError = error;
+        result.elapsedMs = timer.elapsed();
+        return result;
+    }
+    QString baselineHead;
+    if (task.oracleKind == QLatin1String("summary")) {
+        // 先提交基线，再把 seed 改动留在工作区，让任务对应“检查未提交改动并提交”。
+        if (!writeFile(QDir(root).filePath(QStringLiteral(".gitignore")),
+                       QStringLiteral("build/\n.handhammer/\nhandhammer.fts.db*\n"), &error)
+            || !runGit(root, {QStringLiteral("init"), QStringLiteral("-q")}, &error)
+            || !runGit(root, {QStringLiteral("config"), QStringLiteral("user.email"),
+                              QStringLiteral("eval@example.com")}, &error)
+            || !runGit(root, {QStringLiteral("config"), QStringLiteral("user.name"),
+                              QStringLiteral("Eval Runner")}, &error)
+            || !runGit(root, {QStringLiteral("add"), QStringLiteral("-A")}, &error)
+            || !runGit(root, {QStringLiteral("commit"), QStringLiteral("-q"),
+                              QStringLiteral("-m"), QStringLiteral("baseline fixture")}, &error)
+            || !runGit(root, {QStringLiteral("rev-parse"), QStringLiteral("HEAD")}, &error,
+                       &baselineHead)) {
+            result.setupError = error;
+            result.elapsedMs = timer.elapsed();
+            return result;
+        }
+    }
+    if (!applySeed(root, task, &error) || !configureFixture(root, &error)) {
         result.setupError = error;
         result.elapsedMs = timer.elapsed();
         return result;
@@ -756,7 +978,7 @@ TaskResult executeTask(const EvalTask &task, const QString &fixtureDirectory, co
                         : runProvider(root, task, baseUrl, apiKey, model, contextTokens,
                                       patchVerify);
     loadRunCosts(root, &result.run);
-    result.oracle = runOracle(root, task);
+    result.oracle = runOracle(root, task, result.run.text, baselineHead);
     result.elapsedMs = timer.elapsed();
     return result;
 }
@@ -1212,6 +1434,15 @@ int main(int argc, char **argv)
     printGroups(out(), QStringLiteral("by difficulty"), byDifficulty);
     out().flush();
 
+    const auto checksToJson = [](const QVector<SummaryCheck> &checks) {
+        QJsonArray array;
+        for (const SummaryCheck &check : checks) {
+            array.append(QJsonObject{{QStringLiteral("name"), check.name},
+                                     {QStringLiteral("ok"), check.ok},
+                                     {QStringLiteral("detail"), check.detail}});
+        }
+        return array;
+    };
     QJsonArray taskArray;
     for (const TaskResult &result : results) {
         const bool taskPassed = result.setupError.isEmpty() && result.run.finished
@@ -1246,9 +1477,15 @@ int main(int argc, char **argv)
             {QStringLiteral("model_timed_out"), result.run.timedOut},
             {QStringLiteral("model_error"), result.run.error},
             {QStringLiteral("setup_error"), result.setupError},
+            {QStringLiteral("oracle_kind"), result.task.oracleKind},
             {QStringLiteral("oracle_ok"), result.oracle.ok},
             {QStringLiteral("oracle_build_ok"), result.oracle.buildOk},
             {QStringLiteral("oracle_test_ok"), result.oracle.testOk},
+            {QStringLiteral("oracle_summary_ok"), result.oracle.summaryOk},
+            {QStringLiteral("oracle_commit_ok"), result.oracle.commitOk},
+            {QStringLiteral("oracle_checks"), checksToJson(result.oracle.checks)},
+            {QStringLiteral("commit_message"), result.oracle.commitMessage},
+            {QStringLiteral("final_text"), result.run.text},
             {QStringLiteral("oracle_output"), result.oracle.output},
         });
     }

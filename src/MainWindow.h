@@ -526,6 +526,11 @@ private:
     AiModelStore m_aiModels;                  // user-configured model list and current choice
     QString m_aiBackend;                      // current backend id: "external" / "openai"
     QString m_lastAiSourceLabel;              // source label at the last request: deferred-merge base
+    // Usage incrementally reported by the external backend while running: the final usage is the
+    // whole-segment total, so accounting must subtract this to avoid double counting
+    int m_usageProgressPrompt = 0;
+    int m_usageProgressCompletion = 0;
+    int m_usageProgressCached = 0;
     QSet<QString> m_contextOverflowPrompted;  // "profile|model|window" combos already warned about
     QStringList m_traecliModels;              // cache of `traecli models`
     QString m_traecliModelsFor;               // traecli path the cache belongs to; re-read on command change

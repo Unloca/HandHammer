@@ -132,6 +132,9 @@ bool RunStore::saveUnlocked(const RunRecord &record, QString *error) const
     root.insert(QStringLiteral("refetch_rounds"), record.refetchRounds);
     root.insert(QStringLiteral("duplicate_calls"), record.duplicateCalls);
     root.insert(QStringLiteral("duplicate_bytes"), record.duplicateBytes);
+    root.insert(QStringLiteral("repeated_target_calls"), record.repeatedTargetCalls);
+    root.insert(QStringLiteral("repeated_target_bytes"), record.repeatedTargetBytes);
+    root.insert(QStringLiteral("overlap_read_bytes"), record.overlapReadBytes);
     root.insert(QStringLiteral("command_bytes"), record.commandBytes);
     root.insert(QStringLiteral("external_writes"), record.externalWrites);
     root.insert(QStringLiteral("patch_verify_calls"), record.patchVerifyCalls);
@@ -234,6 +237,12 @@ bool RunStore::load(const QString &runId, RunRecord *record, QString *error) con
     record->refetchRounds = root.value(QStringLiteral("refetch_rounds")).toInt();
     record->duplicateCalls = qint64(root.value(QStringLiteral("duplicate_calls")).toDouble());
     record->duplicateBytes = qint64(root.value(QStringLiteral("duplicate_bytes")).toDouble());
+    record->repeatedTargetCalls =
+        qint64(root.value(QStringLiteral("repeated_target_calls")).toDouble());
+    record->repeatedTargetBytes =
+        qint64(root.value(QStringLiteral("repeated_target_bytes")).toDouble());
+    record->overlapReadBytes =
+        qint64(root.value(QStringLiteral("overlap_read_bytes")).toDouble());
     record->commandBytes = qint64(root.value(QStringLiteral("command_bytes")).toDouble());
     record->externalWrites = root.value(QStringLiteral("external_writes")).toInt();
     record->patchVerifyCalls = root.value(QStringLiteral("patch_verify_calls")).toInt();

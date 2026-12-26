@@ -86,6 +86,7 @@ struct StagedRun
     QStringList proposalPaths;
     QStringList proposalContents;
     QStringList notices;
+    RunRecord record; // finished 后落盘的运行快照（含语义重复/覆盖复用度量）
     // 持有临时工程目录：调用方要在 runScenario 返回后核对磁盘内容，
     // 若只用局部 QTemporaryDir，返回时目录会被自动删除，落盘断言必然失败。
     std::unique_ptr<QTemporaryDir> dir;
@@ -215,6 +216,7 @@ StagedRun runScenario(const QString &baseUrl, const QString &scenario,
 
     provider.send(request);
     loop.exec();
+    run.record = provider.lastRunRecord();
     provider.cancel(); // 超时兜底：别让命令行进程留在后台
     return run;
 }
@@ -476,6 +478,33 @@ void seedMainSource(const QString &root)
               QStringLiteral("int main(void)\n{\n    return 0;\n}\n"));
     writeFile(root + QStringLiteral("/src/extra.c"),
               QStringLiteral("int extra(void) { return 0; }\n"));
+}
+
+// 语义重复/覆盖复用场景的 git fixture：先提交基线，再改工作区制造完整 diff。
+void seedGitDiffFixture(const QString &root)
+{
+    QStringList lines;
+    for (int i = 1; i <= 30; ++i)
+        lines << QStringLiteral("line %1").arg(i);
+    lines[9] = QStringLiteral("repeatmark base");
+    writeFile(root + QStringLiteral("/notes.txt"), lines.join(QLatin1Char('\n')) + QLatin1Char('\n'));
+    const auto git = [&root](const QStringList &args) {
+        QProcess process;
+        process.setWorkingDirectory(root);
+        process.start(QStringLiteral("git"), args);
+        process.waitForFinished(15000);
+    };
+    git(QStringList{QStringLiteral("init"), QStringLiteral("-q")});
+    git(QStringList{QStringLiteral("-c"), QStringLiteral("user.email=probe@example.com"),
+                    QStringLiteral("-c"), QStringLiteral("user.name=Probe"),
+                    QStringLiteral("add"), QStringLiteral("notes.txt")});
+    git(QStringList{QStringLiteral("-c"), QStringLiteral("user.email=probe@example.com"),
+                    QStringLiteral("-c"), QStringLiteral("user.name=Probe"),
+                    QStringLiteral("commit"), QStringLiteral("-q"), QStringLiteral("-m"),
+                    QStringLiteral("base")});
+    lines[9] = QStringLiteral("repeatmark changed");
+    lines[15] = QStringLiteral("line 16 changed for diff budget");
+    writeFile(root + QStringLiteral("/notes.txt"), lines.join(QLatin1Char('\n')) + QLatin1Char('\n'));
 }
 
 bool anyNoticeContains(const StagedRun &run, const QString &needle)
@@ -942,6 +971,28 @@ int runStagedToolScenarios(const QString &baseUrl)
         check(run.text.trimmed() == QLatin1String("GLOB_SHELL_OK"),
               QStringLiteral("glob/shell：\"**\" 作用于全部文件、引号内管道不误判（= %1）")
                   .arg(run.text.trimmed()));
+    }
+
+    // 场景 11b（阶段二）：语义重复统计与 git_diff 覆盖复用
+    {
+        const StagedRun run = runScenario(
+            baseUrl, QStringLiteral("tool-semantic-repeat"), seedGitDiffFixture,
+            CommitMode::Accept, 90000, false);
+        check(run.finished && run.error.isEmpty(),
+              QStringLiteral("语义重复：请求正常结束（%1）").arg(run.error));
+        check(run.text.trimmed() == QLatin1String("SEMANTIC_REPEAT_OK"),
+              QStringLiteral("语义重复：git_diff 覆盖复用与重叠 read_file（= %1）")
+                  .arg(run.text.trimmed()));
+        check(run.record.repeatedTargetCalls == 3,
+              QStringLiteral("语义重复：参数微调也记 3 次目标重复（= %1）")
+                  .arg(run.record.repeatedTargetCalls));
+        check(run.record.repeatedTargetBytes > 0 && run.record.overlapReadBytes > 0,
+              QStringLiteral("语义重复：重复字节与重叠读取字节已累计（= %1 / %2）")
+                  .arg(run.record.repeatedTargetBytes)
+                  .arg(run.record.overlapReadBytes));
+        check(run.record.duplicateCalls == 0,
+              QStringLiteral("语义重复：参数不同故 duplicate_calls 仍为 0（= %1）")
+                  .arg(run.record.duplicateCalls));
     }
 
     // 场景 12：老化后仍能正确 patch（A 失败回填 + B 热文件不老化 + C 原子多段）

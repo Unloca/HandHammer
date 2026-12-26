@@ -49,6 +49,13 @@ struct RunRecord
     // calls are not executed but still counted, which exposes repeated lookups of one spot.
     qint64 duplicateCalls = 0;
     qint64 duplicateBytes = 0;
+    // Semantic duplicates: repeated research of the same target (git_diff same path/staged,
+    // search_text same query, read_file overlapping ranges), count and result bytes; slightly
+    // tweaked arguments (max_bytes/context_lines/limit etc.) still count.
+    qint64 repeatedTargetCalls = 0;
+    qint64 repeatedTargetBytes = 0;
+    // Result bytes from read_file calls with overlapping line ranges.
+    qint64 overlapReadBytes = 0;
     // Total result bytes returned by command tools (run_command), for estimating shell probe cost.
     qint64 commandBytes = 0;
     // Files detected as modified externally this round (written by commands/editors
@@ -65,7 +72,8 @@ struct RunRecord
     // Per-round token detail: [{round, prompt_tokens, completion_tokens, cached_tokens,
     // cache_hit_pct}]. prompt_tokens is the full context size of that round's request,
     // used to find where growth starts; cache_hit_pct is that round's prefix-cache hit
-    // rate, used to find which round's compaction broke the server-side prefix cache.
+    // rate, and cached_tokens tells whether the previous round's prefix was still fully
+    // hit (distinguishing dilution by new content from real context rewrites).
     QJsonArray roundUsage;
     QJsonArray history;
     QJsonArray plan;           // structured plan: ordered step strings, kept by update_task_state

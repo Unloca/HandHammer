@@ -20,14 +20,19 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
 
 #include <csignal>
 #include <climits>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -151,6 +156,71 @@ QString boundedTraceText(const QString &text, int limit)
     return text.left(limit) + QCoreApplication::translate("ExternalCommandProvider","…(truncated)");
 }
 
+// Whether the command contains shell control operators outside quotes (; | & newline backtick $( ).
+// A compound script starting with ls but with semicolons/pipes cannot be normalized to list_files,
+// otherwise the find/ps commands inside would disappear from the trace entirely.
+bool traecliCompoundCommand(const QString &command)
+{
+    bool inSingle = false;
+    bool inDouble = false;
+    for (int i = 0; i < command.size(); ++i) {
+        const QChar ch = command.at(i);
+        if (inSingle) {
+            if (ch == QLatin1Char('\''))
+                inSingle = false;
+            continue;
+        }
+        if (inDouble) {
+            if (ch == QLatin1Char('\\'))
+                ++i;
+            else if (ch == QLatin1Char('"'))
+                inDouble = false;
+            continue;
+        }
+        if (ch == QLatin1Char('\\')) {
+            ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            inSingle = true;
+            continue;
+        }
+        if (ch == QLatin1Char('"')) {
+            inDouble = true;
+            continue;
+        }
+        if (ch == QLatin1Char(';') || ch == QLatin1Char('|') || ch == QLatin1Char('&')
+            || ch == QLatin1Char('\n') || ch == QLatin1Char('`'))
+            return true;
+        if (ch == QLatin1Char('$') && i + 1 < command.size()
+            && command.at(i + 1) == QLatin1Char('('))
+            return true;
+    }
+    return false;
+}
+
+// item.duration is {secs, nanos}; fall back to -1 when the event stream omits it so the UI shows no elapsed time.
+qint64 traecliItemDurationMs(const QJsonObject &item)
+{
+    const QJsonValue duration = item.value(QStringLiteral("duration"));
+    if (duration.isObject()) {
+        const QJsonObject object = duration.toObject();
+        if (object.contains(QStringLiteral("secs"))
+            || object.contains(QStringLiteral("nanos"))) {
+            const qint64 secs = qint64(object.value(QStringLiteral("secs")).toDouble());
+            const qint64 nanos = qint64(object.value(QStringLiteral("nanos")).toDouble());
+            return qMax<qint64>(0, secs * 1000 + nanos / 1000000);
+        }
+    }
+    const QJsonValue durationMs = item.value(QStringLiteral("duration_ms"));
+    if (durationMs.isDouble())
+        return qMax<qint64>(0, qint64(durationMs.toDouble()));
+    const QJsonValue elapsedMs = item.value(QStringLiteral("elapsed_ms"));
+    if (elapsedMs.isDouble())
+        return qint64(elapsedMs.toDouble());
+    return -1;
+}
+
 // The command field may be a string, or ["/bin/bash","-lc","script"].
 // For the array form take the script itself, so each trace does not repeat /bin/bash -lc.
 QString traecliCommandText(const QJsonObject &item)
@@ -199,6 +269,12 @@ QString traecliParsedType(const QJsonObject &item)
 QString traecliToolName(const QJsonObject &item)
 {
     const QString type = traecliParsedType(item);
+    const QString commandText = traecliCommandText(item);
+    const bool compound = traecliCompoundCommand(commandText);
+    // A compound script is not plain list_files even if it starts with ls: keep run_command and
+    // the full command, otherwise bundled find/ps/pipe actions would be hidden.
+    if (compound)
+        return QStringLiteral("run_command");
     if (type == QLatin1String("read"))
         return QStringLiteral("read_file");
     if (type == QLatin1String("list_files"))
@@ -215,7 +291,7 @@ QString traecliToolName(const QJsonObject &item)
     if (!command.isEmpty())
         head = command.first().toString().trimmed();
     if (head.isEmpty())
-        head = traecliCommandText(item).section(QLatin1Char(' '), 0, 0);
+        head = commandText.section(QLatin1Char(' '), 0, 0);
     const QString lower = head.toLower();
     if (lower == QLatin1String("read") || lower == QLatin1String("read_file"))
         return QStringLiteral("read_file");
@@ -227,6 +303,88 @@ QString traecliToolName(const QJsonObject &item)
         return QStringLiteral("list_files");
     return QStringLiteral("run_command");
 }
+
+#ifdef Q_OS_LINUX
+struct TraecliProcStat
+{
+    qint64 ppid = 0;
+    qint64 pgrp = 0;
+};
+
+bool readTraecliProcStat(qint64 pid, TraecliProcStat *stat)
+{
+    QFile file(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray data = file.readAll();
+    // comm may contain spaces and parentheses: split fields after the last ')' (state ppid pgrp ...)
+    const int close = data.lastIndexOf(')');
+    if (close < 0)
+        return false;
+    const QList<QByteArray> tail = data.mid(close + 2).split(' ');
+    if (tail.size() < 3)
+        return false;
+    bool okPpid = false;
+    bool okPgrp = false;
+    stat->ppid = tail.at(1).toLongLong(&okPpid);
+    stat->pgrp = tail.at(2).toLongLong(&okPgrp);
+    return okPpid && okPgrp;
+}
+
+// Killing -traecli_pgid alone is not enough: the CLI's shell tool/background tasks put commands in new
+// process groups or even new sessions, so after traecli exits first they get reparented to init and keep
+// running (leftover whole-disk find comes from this). Therefore collect the whole descendant tree by PPID
+// before signaling, and clean up by pid and each process group.
+ExternalKillTree collectTraecliDescendants(qint64 rootPid, qint64 rootPgrp)
+{
+    ExternalKillTree tree;
+    if (rootPid <= 0)
+        return tree;
+    QHash<qint64, QVector<qint64>> children;
+    QHash<qint64, qint64> pgrpOf;
+    const QDir procDir(QStringLiteral("/proc"));
+    const QStringList entries = procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &name : entries) {
+        bool ok = false;
+        const qint64 pid = name.toLongLong(&ok);
+        if (!ok || pid <= 0)
+            continue;
+        TraecliProcStat stat;
+        if (!readTraecliProcStat(pid, &stat))
+            continue;
+        children[stat.ppid].append(pid);
+        pgrpOf.insert(pid, stat.pgrp);
+    }
+    const qint64 selfPid = static_cast<qint64>(::getpid());
+    const qint64 selfPgrp = static_cast<qint64>(::getpgrp());
+    QVector<qint64> pending{rootPid};
+    QSet<qint64> seen;
+    while (!pending.isEmpty()) {
+        const qint64 parent = pending.takeFirst();
+        const QVector<qint64> kids = children.value(parent);
+        for (qint64 child : kids) {
+            if (child == selfPid || seen.contains(child))
+                continue;
+            seen.insert(child);
+            pending.append(child);
+            tree.pids.append(child);
+            const qint64 pgrp = pgrpOf.value(child, 0);
+            if (pgrp > 0 && pgrp != selfPgrp && pgrp != rootPgrp
+                && !tree.groups.contains(pgrp))
+                tree.groups.append(pgrp);
+        }
+    }
+    return tree;
+}
+
+void signalTraecliTree(const ExternalKillTree &tree, int sig)
+{
+    for (qint64 pgrp : tree.groups)
+        ::kill(-static_cast<pid_t>(pgrp), sig);
+    for (qint64 pid : tree.pids)
+        ::kill(static_cast<pid_t>(pid), sig);
+}
+#endif
 
 // A single file_change entry. changes is an array in --json events and a
 // path-keyed object in rollout/TUI; both shapes restore to the same list.
@@ -286,6 +444,16 @@ void countChangedLines(const QString &diff, int *added, int *removed)
 // few hundred ms; but if the agent left a background shell task running, the tool keeps the
 // process alive, and we cannot wait forever here.
 constexpr int kFinishGraceMs = 5000;
+
+// Extra grace the tool-phase watchdog leaves on top of the shell timeout: gives traecli time to
+// report its own completion/failure event, avoiding a same-instant false kill; only finishes
+// the turn when the event stream lost item.completed.
+constexpr int kToolTimeoutGraceMs = 5000;
+
+// This many consecutive tool calls with no file change at all: most likely spinning in place, so
+// auto-resuming after a timeout would just burn another round of tokens; skip auto-resume and
+// hand the decision back to the user.
+constexpr int kNoProgressToolThreshold = 120;
 
 // In traecli mode every turn is a separate process, so the model never receives async notices
 // from a later turn. State this protocol at the top of the prompt so it does not arm
@@ -442,6 +610,109 @@ ExternalCommandProvider::Config::SandboxMode ExternalCommandProvider::effectiveS
     return m_config.sandboxMode;
 }
 
+// Per-shell-tool timeout cap: an explicit --shell-tool-timeout on the command line wins;
+// otherwise follow the per-turn timeoutSec (startRequest passes the same value to traecli).
+int ExternalCommandProvider::effectiveShellToolTimeoutSec() const
+{
+    const QStringList parts = splitCommand(m_config.command);
+    QString value;
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString &part = parts.at(i);
+        if (part == QLatin1String("--shell-tool-timeout")) {
+            if (i + 1 < parts.size())
+                value = parts.at(i + 1);
+            break;
+        }
+        if (part.startsWith(QLatin1String("--shell-tool-timeout="))) {
+            value = part.mid(QStringLiteral("--shell-tool-timeout=").size());
+            break;
+        }
+    }
+    if (!value.isEmpty()) {
+        QString digits = value;
+        if (digits.endsWith(QLatin1Char('s'), Qt::CaseInsensitive))
+            digits.chop(1);
+        bool ok = false;
+        const int seconds = digits.toInt(&ok);
+        if (ok && seconds > 0)
+            return seconds;
+    }
+    return m_config.timeoutSec > 0 ? m_config.timeoutSec : 1800;
+}
+
+QString ExternalCommandProvider::lastEventLabel() const
+{
+    if (m_lastTraecliEvent.isEmpty())
+        return tr("None");
+    QString label;
+    const QString &event = m_lastTraecliEvent;
+    if (event == QLatin1String("thread.started"))
+        label = tr("Session established");
+    else if (event == QLatin1String("token_usage_record")
+             || event == QLatin1String("token_count"))
+        label = tr("Usage record received");
+    else if (event == QLatin1String("turn.completed"))
+        label = tr("This turn completed");
+    else if (event == QLatin1String("turn.failed"))
+        label = tr("This turn failed");
+    else if (event == QLatin1String("error"))
+        label = tr("The external command reported an error");
+    else if (event == QLatin1String("item.started/command_execution"))
+        label = tr("Started running a command");
+    else if (event == QLatin1String("item.completed/command_execution"))
+        label = tr("Command completed");
+    else if (event == QLatin1String("item.started/file_change"))
+        label = tr("Started modifying files");
+    else if (event == QLatin1String("item.completed/file_change"))
+        label = tr("File changes completed");
+    else if (event == QLatin1String("item.started/agent_message")
+             || event == QLatin1String("item.completed/agent_message"))
+        label = tr("Reply received");
+    else if (event == QLatin1String("item.started/reasoning")
+             || event == QLatin1String("item.completed/reasoning"))
+        label = tr("Model is thinking");
+    else if (event == QLatin1String("item.started/task_notification")
+             || event == QLatin1String("item.completed/task_notification"))
+        label = tr("Background task notification");
+    else
+        label = event;
+    if (!m_lastTraecliDetail.isEmpty())
+        label += QStringLiteral(" · ") + m_lastTraecliDetail;
+    return label;
+}
+
+QString ExternalCommandProvider::turnStatsSummary() const
+{
+    const int total = m_turnPromptTokens + m_turnCompletionTokens;
+    const qint64 elapsedSec = m_turnStartedAtMs > 0
+        ? (QDateTime::currentMSecsSinceEpoch() - m_turnStartedAtMs) / 1000
+        : 0;
+    return tr("Consumed tokens %1 (input %2 / output %3) · %4 model calls · %5 tools · %6 seconds elapsed")
+        .arg(total)
+        .arg(m_turnPromptTokens)
+        .arg(m_turnCompletionTokens)
+        .arg(m_turnModelCalls)
+        .arg(m_turnToolCalls)
+        .arg(elapsedSec);
+}
+
+void ExternalCommandProvider::noteToolCompleted(bool wroteFiles)
+{
+    ++m_toolCallCount;
+    if (wroteFiles) {
+        // A file change means progress; reset the no-progress counter
+        m_toolCallsAtLastWrite = m_toolCallCount;
+        m_noProgressWarned = false;
+        return;
+    }
+    const int toolsSinceWrite = m_toolCallCount - m_toolCallsAtLastWrite;
+    if (!m_noProgressWarned && toolsSinceWrite >= kNoProgressToolThreshold) {
+        m_noProgressWarned = true;
+        emit notice(tr("%1 consecutive tool calls without any file change; if this turn times out, it will not auto-resume")
+                        .arg(toolsSinceWrite));
+    }
+}
+
 AiCapabilities ExternalCommandProvider::capabilities() const
 {
     AiCapabilities caps;
@@ -482,10 +753,10 @@ void ExternalCommandProvider::send(const AiRequest &request)
     m_retryPending = false;
     m_autoResumeUsed = false;
     m_autoResumePending = false;
-    startRequest(request);
+    startRequest(request, true);
 }
 
-void ExternalCommandProvider::startRequest(const AiRequest &request)
+void ExternalCommandProvider::startRequest(const AiRequest &request, bool newTurn)
 {
     if (m_proc) {
         emit failed(tr("The previous request is still running"));
@@ -508,6 +779,7 @@ void ExternalCommandProvider::startRequest(const AiRequest &request)
     // Task-level accumulation: reuse the task_id from the session, create one if missing, and
     // write it to TaskStore when the turn ends
     m_taskId.clear();
+    m_sessionId = request.sessionId.trimmed();
     m_projectRoot.clear();
     m_taskTitle.clear();
     if (traecliMode && !request.projectRoot.trimmed().isEmpty()) {
@@ -642,6 +914,9 @@ void ExternalCommandProvider::startRequest(const AiRequest &request)
     m_traecliTimeoutRemainingMs = -1;
     m_traecliFinishing = false;
     m_traecliThreadId.clear();
+    m_traecliCommandStates.clear();
+    m_traecliItemStartedMs.clear();
+    m_traecliBackgroundedCommands.clear();
     m_startedAtMs = QDateTime::currentMSecsSinceEpoch();
     m_usagePromptTokens = 0;
     m_usageCompletionTokens = 0;
@@ -649,9 +924,34 @@ void ExternalCommandProvider::startRequest(const AiRequest &request)
     m_usageModelCalls = 0;
     m_toolCallCount = 0;
     m_usageEmitted = false;
+    m_usageReportedPromptTokens = 0;
+    m_usageReportedCompletionTokens = 0;
+    m_usageReportedCachedTokens = 0;
+    m_usageReportedModelCalls = 0;
+    m_usageReportedToolCalls = 0;
+    m_usageReportedWallMs = 0;
+    m_taskRunCounted = false;
+    m_toolCallsAtLastWrite = 0;
+    m_noProgressWarned = false;
+    // Whole-turn totals only reset when the user starts a new request; auto-resume/retry belong
+    // to the same turn and keep accumulating
+    if (newTurn) {
+        m_turnStartedAtMs = m_startedAtMs;
+        m_turnPromptTokens = 0;
+        m_turnCompletionTokens = 0;
+        m_turnModelCalls = 0;
+        m_turnToolCalls = 0;
+    }
     m_rolloutStartOffset = 0;
     m_rolloutStartPath.clear();
+    m_rolloutResolvedThreadId.clear();
+    m_rolloutResolvedPath.clear();
+    m_rolloutUsagePath.clear();
+    m_rolloutUsageOffset = 0;
+    m_rolloutUsageStarted = false;
+    m_rolloutUsageSeeded = false;
     m_lastTraecliEvent.clear();
+    m_lastTraecliDetail.clear();
     m_stdoutBuffer.clear();
     m_stderrBuffer.clear();
 
@@ -824,6 +1124,22 @@ void ExternalCommandProvider::startRequest(const AiRequest &request)
     m_idleTimeout->setSingleShot(true);
     connect(m_idleTimeout, &QTimer::timeout, this, &ExternalCommandProvider::onIdleTimeout);
     m_idleTimeout->start(qMax(1, m_config.idleTimeoutSec) * 1000);
+
+    // Tool-phase watchdog: starts when a tool starts and stops when it ends; only times in the
+    // running state as needed
+    m_toolTimeout = new QTimer(this);
+    m_toolTimeout->setSingleShot(true);
+    connect(m_toolTimeout, &QTimer::timeout, this, &ExternalCommandProvider::onToolTimeout);
+
+    // Periodic incremental reporting while running: long tasks (such as 120 s backgrounded
+    // commands) can still show consumed tokens during execution
+    if (traecliMode && m_config.usageProgressIntervalMs > 0) {
+        m_usageTimer = new QTimer(this);
+        m_usageTimer->setInterval(qMax(100, m_config.usageProgressIntervalMs));
+        connect(m_usageTimer, &QTimer::timeout, this,
+                &ExternalCommandProvider::flushUsageProgress);
+        m_usageTimer->start();
+    }
 }
 
 void ExternalCommandProvider::handleStdout()
@@ -911,6 +1227,7 @@ void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
     const QJsonObject event = doc.object();
     const QString type = event.value(QStringLiteral("type")).toString();
     m_lastTraecliEvent = type;
+    m_lastTraecliDetail.clear();
 
     // Session id: read back from the rollout after exit to fill in token usage
     if (type == QLatin1String("thread.started")) {
@@ -1015,15 +1332,21 @@ void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
         // Tool phase: put the running command in the waiting indicator instead of a lone spinner
         if (commandItem) {
             noteTraecliToolActivity(!completed);
+            const QString itemId = item.value(QStringLiteral("id")).toString();
+            if (!completed && !itemId.isEmpty())
+                m_traecliItemStartedMs.insert(itemId, QDateTime::currentMSecsSinceEpoch());
             const QString command = traecliCommandText(item);
             if (completed) {
-                ++m_toolCallCount;
-                // Command/output evidence goes to the trace channel so it survives a history rollback
-                emitTraecliCommandTrace(item);
+                if (shouldRecordTraecliCommandCompletion(item)) {
+                    noteToolCompleted(false);
+                    // Command/output evidence goes to the trace channel so it survives a history rollback
+                    emitTraecliCommandTrace(item);
+                }
             }
             QString shortCommand = command;
             if (shortCommand.size() > 60)
                 shortCommand = shortCommand.left(57) + QStringLiteral("...");
+            m_lastTraecliDetail = shortCommand;
 
             if (!shortCommand.isEmpty()) {
                 emit status(tr("Running command: %1").arg(shortCommand));
@@ -1039,8 +1362,11 @@ void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
         // the trace, and also count toward the tool call count
         if (fileChangeItem) {
             noteTraecliToolActivity(!completed);
+            const QVector<TraecliFileChange> changes = traecliFileChanges(item);
+            if (!changes.isEmpty())
+                m_lastTraecliDetail = changes.first().path;
             if (completed) {
-                ++m_toolCallCount;
+                noteToolCompleted(true);
                 emitTraecliFileChangeTrace(item);
             }
             return;
@@ -1068,9 +1394,85 @@ void ExternalCommandProvider::parseTraecliEvent(const QByteArray &line)
         if (otherToolItem) {
             noteTraecliToolActivity(!completed);
             if (completed)
-                ++m_toolCallCount;
+                noteToolCompleted(false);
         }
     }
+}
+
+// The same command may be reported multiple times by the event stream (after backgrounding,
+// TaskStop changes the status to failed/-1); remember the last status by item id to avoid
+// duplicate traces and false failures.
+bool ExternalCommandProvider::shouldRecordTraecliCommandCompletion(const QJsonObject &item)
+{
+    QString id = item.value(QStringLiteral("id")).toString();
+    if (id.isEmpty())
+        id = item.value(QStringLiteral("call_id")).toString();
+    if (id.isEmpty()) {
+        // A few events carry no item id: fall back to process_id so multiple reports for the same
+        // command still link together
+        const QString processId = item.value(QStringLiteral("process_id")).toString();
+        if (processId.isEmpty())
+            return true;
+        id = QStringLiteral("process:") + processId;
+    }
+    const QString status = item.value(QStringLiteral("status")).toString();
+    const QString commandText = traecliCommandText(item).trimmed();
+    const QJsonValue exitValue = item.value(QStringLiteral("exit_code"));
+    const bool failedStatus = status == QLatin1String("failed")
+        || status == QLatin1String("errored");
+    const bool negativeExit = !exitValue.isDouble() || exitValue.toInt() < 0;
+    const auto forgetBackgrounded = [this, &commandText]() {
+        if (commandText.isEmpty())
+            return;
+        const auto bg = m_traecliBackgroundedCommands.find(commandText);
+        if (bg == m_traecliBackgroundedCommands.end())
+            return;
+        if (bg.value() <= 1)
+            m_traecliBackgroundedCommands.erase(bg);
+        else
+            --bg.value();
+    };
+
+    // Live --json stream: after TaskStop stops a background task, the CLI reports the same
+    // command again with a new item id as failed/exit_code=-1 (and no process_id/duration).
+    // Dedup by id alone cannot stop it; identify it by "the same command that was backgrounded
+    // before", otherwise a fake failed trace still appears.
+    if (failedStatus && negativeExit && !commandText.isEmpty()
+        && m_traecliBackgroundedCommands.contains(commandText)) {
+        forgetBackgrounded();
+        m_traecliCommandStates.insert(id, status);
+        return false;
+    }
+
+    const auto it = m_traecliCommandStates.constFind(id);
+    if (it == m_traecliCommandStates.constEnd()) {
+        m_traecliCommandStates.insert(id, status);
+        if (status == QLatin1String("backgrounded") && !commandText.isEmpty())
+            m_traecliBackgroundedCommands[commandText] += 1;
+        return true;
+    }
+    const QString previous = it.value();
+    if (previous == status)
+        return false;
+    // backgrounded -> failed/errored(exit<0): TaskStop marks the same item as stopped, not a new
+    // execution failure; a duplicate fake failed trace must not be emitted.
+    if (previous == QLatin1String("backgrounded") && failedStatus && negativeExit) {
+        forgetBackgrounded();
+        m_traecliCommandStates.insert(id, status);
+        return false;
+    }
+    // backgrounded -> completed with no new output: just status closure, no duplicate trace
+    if (previous == QLatin1String("backgrounded") && status == QLatin1String("completed")) {
+        QString output = item.value(QStringLiteral("aggregated_output")).toString();
+        if (output.isEmpty())
+            output = item.value(QStringLiteral("stdout")).toString();
+        if (output.trimmed().isEmpty()) {
+            m_traecliCommandStates.insert(id, status);
+            return false;
+        }
+    }
+    m_traecliCommandStates.insert(id, status);
+    return true;
 }
 
 // Command item backfill: arguments come from the real target (parsed_cmd says more than Read/Glob
@@ -1134,6 +1536,10 @@ void ExternalCommandProvider::emitTraecliCommandTrace(const QJsonObject &item)
     const bool hasExit = exitValue.isDouble();
     const int exitCode = hasExit ? exitValue.toInt() : 0;
     const QString status = item.value(QStringLiteral("status")).toString();
+    // Moved to background after hitting the CLI's per-tool time limit: the command itself did not
+    // fail, but it is not an "empty output success" either. Mark it as running in background and
+    // do not write a fake 0 B result or exit code.
+    const bool backgrounded = status == QLatin1String("backgrounded");
     // diff/grep/git express "differences exist / no match" with the exit code rather than a
     // tool failure: share the same interpretation as the built-in run_command so the UI does
     // not flag a diagnostic exit as failed
@@ -1145,6 +1551,17 @@ void ExternalCommandProvider::emitTraecliCommandTrace(const QJsonObject &item)
         && status != QLatin1String("errored")
         && (!hasExit || exitCode == 0 || expectedNonzero);
 
+    // Live --json items carry no duration: fall back to local time from item.started to
+    // item.completed, so commands backgrounded at 120 s no longer show -1.
+    qint64 elapsedMs = traecliItemDurationMs(item);
+    const QString traceItemId = item.value(QStringLiteral("id")).toString();
+    if (!traceItemId.isEmpty()) {
+        const auto startIt = m_traecliItemStartedMs.constFind(traceItemId);
+        if (elapsedMs < 0 && startIt != m_traecliItemStartedMs.constEnd())
+            elapsedMs = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - startIt.value());
+        m_traecliItemStartedMs.remove(traceItemId);
+    }
+
     QJsonObject event{
         {QStringLiteral("tool"), tool},
         {QStringLiteral("executed"), tool},
@@ -1152,17 +1569,25 @@ void ExternalCommandProvider::emitTraecliCommandTrace(const QJsonObject &item)
         {QStringLiteral("ok"), ok},
         {QStringLiteral("cached"), false},
         {QStringLiteral("truncated"), excerptTruncated || argsTruncated},
-        {QStringLiteral("elapsed_ms"), -1}, // no per-item duration in the event stream; -1 hides the 0 ms
+        {QStringLiteral("elapsed_ms"), elapsedMs},
         {QStringLiteral("ts"), QDateTime::currentDateTime().toString(Qt::ISODate)},
     };
+    if (backgrounded) {
+        event.insert(QStringLiteral("backgrounded"), true);
+        const QString taskId = item.value(QStringLiteral("process_id")).toString();
+        if (!taskId.isEmpty())
+            event.insert(QStringLiteral("task_id"), taskId);
+    }
     // Reading an image has no text output: leave result_bytes out then so the UI treats the
-    // size as unknown instead of showing 0 B (0 B reads as empty content).
-    if (!output.isEmpty() || tool != QLatin1String("read_file"))
+    // size as unknown instead of showing 0 B (0 B reads as empty content); same while running
+    // in background.
+    if (!output.isEmpty()
+        || (tool != QLatin1String("read_file") && !backgrounded))
         event.insert(QStringLiteral("result_bytes"), output.toUtf8().size());
 
     // Exit codes only mean something for real shell commands: Read/Glob also carry exit_code=0,
     // and showing it is just noise
-    if (tool == QLatin1String("run_command") && hasExit) {
+    if (tool == QLatin1String("run_command") && hasExit && !backgrounded) {
         event.insert(QStringLiteral("exit_code"), exitCode);
         if (expectedNonzero) {
             event.insert(QStringLiteral("expected_nonzero"), true);
@@ -1233,7 +1658,7 @@ void ExternalCommandProvider::emitTraecliFileChangeTrace(const QJsonObject &item
             {QStringLiteral("path"), change.path},
             {QStringLiteral("ok"), itemOk},
             {QStringLiteral("cached"), false},
-            {QStringLiteral("elapsed_ms"), -1},
+            {QStringLiteral("elapsed_ms"), traecliItemDurationMs(item)},
             {QStringLiteral("ts"), QDateTime::currentDateTime().toString(Qt::ISODate)},
         };
         if (hasDiff) {
@@ -1296,7 +1721,7 @@ void ExternalCommandProvider::emitTraecliTaskNotificationTrace(const QJsonObject
         {QStringLiteral("truncated"), summary.size() > kTraecliTraceArgsChars
                                        || summary.size() > kTraecliTraceExcerptChars},
         {QStringLiteral("result_bytes"), summary.toUtf8().size()},
-        {QStringLiteral("elapsed_ms"), -1},
+        {QStringLiteral("elapsed_ms"), traecliItemDurationMs(payload)},
         {QStringLiteral("ts"), QDateTime::currentDateTime().toString(Qt::ISODate)},
         {QStringLiteral("result_excerpt"), boundedTraceText(summary, kTraecliTraceExcerptChars)},
     };
@@ -1370,14 +1795,26 @@ void ExternalCommandProvider::recordTraecliUsage(const QJsonObject &usage, bool 
         ++m_usageModelCalls;
 }
 
-// --json does not guarantee forwarding token_usage_record to stdout; after the process exits,
-// read back traecli's own rollout by thread id. Each rollout record is the real usage of one
-// model call (input_tokens is that call's context size), and a turn may make dozens of calls,
-// so summing the newly appended records gives the billed usage of this run; taking the last
-// record per turn undercounts by an order of magnitude.
+// --json does not guarantee forwarding token_usage_record to stdout; read back traecli's own
+// rollout by thread id. Each rollout record is the real usage of one model call (input_tokens
+// is that call's context size), and a turn may make dozens of calls, so summing the newly
+// appended records gives the billed usage of this run; taking the last record per turn
+// undercounts by an order of magnitude.
+// Called periodically while running, so it remembers the read offset and only reads newly
+// appended bytes, avoiding re-reading the whole file in long sessions.
 bool ExternalCommandProvider::loadTraecliRolloutUsage(const QString &threadId)
 {
-    const QString path = traecliRolloutPath(threadId);
+    if (threadId.isEmpty())
+        return false;
+    QString path;
+    if (threadId == m_rolloutResolvedThreadId && !m_rolloutResolvedPath.isEmpty()
+        && QFileInfo::exists(m_rolloutResolvedPath)) {
+        path = m_rolloutResolvedPath;
+    } else {
+        path = traecliRolloutPath(threadId);
+        m_rolloutResolvedThreadId = threadId;
+        m_rolloutResolvedPath = path;
+    }
     if (path.isEmpty())
         return false;
 
@@ -1387,18 +1824,32 @@ bool ExternalCommandProvider::loadTraecliRolloutUsage(const QString &threadId)
 
     // resume reuses the same rollout: read from the pre-launch position so earlier turns'
     // token_usage_record entries are not counted again. If the file was truncated or rotated,
-    // skip the read rather than start over, which would bill the whole history to this turn.
-    if (path == m_rolloutStartPath && m_rolloutStartOffset > 0) {
-        if (file.size() < m_rolloutStartOffset || !file.seek(m_rolloutStartOffset))
-            return false;
+    // accumulate again from this round's start offset.
+    const qint64 baseOffset = (path == m_rolloutStartPath) ? m_rolloutStartOffset : 0;
+    if (!m_rolloutUsageStarted || path != m_rolloutUsagePath
+        || file.size() < m_rolloutUsageOffset || m_rolloutUsageOffset < baseOffset) {
+        m_rolloutUsagePath = path;
+        m_rolloutUsageOffset = baseOffset;
+        m_rolloutUsageStarted = true;
+        m_rolloutUsageSeeded = false;
     }
+    if (!file.seek(m_rolloutUsageOffset))
+        return m_rolloutUsageSeeded;
 
     qint64 prompt = 0;
     qint64 cached = 0;
     qint64 completion = 0;
     int calls = 0;
+    qint64 readPos = m_rolloutUsageOffset;
     while (!file.atEnd()) {
         const QByteArray line = file.readLine();
+        if (line.isEmpty())
+            break;
+        // A partial line while the file is being appended is left for the next read, so no half
+        // record is lost
+        if (!line.endsWith('\n'))
+            break;
+        readPos += line.size();
         if (!line.contains("\"token_usage_record\""))
             continue;
         QJsonParseError parseError{};
@@ -1421,16 +1872,26 @@ bool ExternalCommandProvider::loadTraecliRolloutUsage(const QString &threadId)
         completion += output;
         ++calls;
     }
-    if (calls == 0)
-        return false;
-
-    // The rollout is the authoritative per-call record: it overrides the event stream's session
-    // snapshot (taking the max would keep an older, larger value)
-    m_usagePromptTokens = int(qMin<qint64>(prompt, INT_MAX));
-    m_usageCompletionTokens = int(qMin<qint64>(completion, INT_MAX));
-    m_usageCachedTokens = int(qMin<qint64>(cached, INT_MAX));
-    m_usageModelCalls = calls;
-    return true;
+    m_rolloutUsageOffset = readPos;
+    if (calls > 0) {
+        if (!m_rolloutUsageSeeded) {
+            // The rollout is the authoritative per-call record: on first read it overrides the
+            // event stream's session snapshot
+            m_usagePromptTokens = 0;
+            m_usageCompletionTokens = 0;
+            m_usageCachedTokens = 0;
+            m_usageModelCalls = 0;
+            m_rolloutUsageSeeded = true;
+        }
+        m_usagePromptTokens =
+            int(qMin<qint64>(qint64(m_usagePromptTokens) + prompt, INT_MAX));
+        m_usageCompletionTokens =
+            int(qMin<qint64>(qint64(m_usageCompletionTokens) + completion, INT_MAX));
+        m_usageCachedTokens =
+            int(qMin<qint64>(qint64(m_usageCachedTokens) + cached, INT_MAX));
+        m_usageModelCalls += calls;
+    }
+    return m_rolloutUsageSeeded;
 }
 
 QString ExternalCommandProvider::traecliRolloutPath(const QString &threadId) const
@@ -1497,8 +1958,62 @@ bool ExternalCommandProvider::traecliSessionExists(const QString &threadId) cons
     return !path.isEmpty() && QFileInfo(path).size() > 0;
 }
 
+// Periodically read the newly appended rollout records while running, push token increments to
+// the UI and write them into the task store. Only report genuinely new tokens; when nothing is
+// new, neither the notice nor the task file is touched.
+void ExternalCommandProvider::flushUsageProgress()
+{
+    if (!m_proc || m_canceled || m_traecliFinishing
+        || m_config.requestMode.compare(QLatin1String("traecli"), Qt::CaseInsensitive) != 0)
+        return;
+    QString threadId = m_traecliThreadId;
+    if (threadId.isEmpty())
+        threadId = m_resumeSessionId;
+    if (threadId.isEmpty())
+        return;
+    loadTraecliRolloutUsage(threadId);
+
+    const int curPrompt = m_usagePromptTokens;
+    const int curCompletion = m_usageCompletionTokens;
+    const int curCached = m_usageCachedTokens;
+    const int curModelCalls = m_usageModelCalls;
+    const int deltaPrompt = curPrompt - m_usageReportedPromptTokens;
+    const int deltaCompletion = curCompletion - m_usageReportedCompletionTokens;
+    if (deltaPrompt <= 0 && deltaCompletion <= 0)
+        return;
+    const int reportPrompt = qMax(0, deltaPrompt);
+    const int reportCompletion = qMax(0, deltaCompletion);
+    const int reportCached = qMax(0, curCached - m_usageReportedCachedTokens);
+    const int reportModelCalls = qMax(0, curModelCalls - m_usageReportedModelCalls);
+    const int deltaToolCalls = qMax(0, m_toolCallCount - m_usageReportedToolCalls);
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 wallMs = m_startedAtMs > 0 ? qMax<qint64>(0, nowMs - m_startedAtMs) : 0;
+    const qint64 deltaWallMs = qMax<qint64>(0, wallMs - m_usageReportedWallMs);
+
+    m_usageReportedPromptTokens = curPrompt;
+    m_usageReportedCompletionTokens = curCompletion;
+    m_usageReportedCachedTokens = curCached;
+    m_usageReportedModelCalls = curModelCalls;
+    m_usageReportedToolCalls = m_toolCallCount;
+    m_usageReportedWallMs = wallMs;
+
+    m_turnPromptTokens += reportPrompt;
+    m_turnCompletionTokens += reportCompletion;
+    m_turnModelCalls += reportModelCalls;
+    m_turnToolCalls += deltaToolCalls;
+
+    recordTaskUsage(reportPrompt, reportCompletion, deltaToolCalls, reportModelCalls,
+                    deltaWallMs, !m_taskRunCounted);
+    m_taskRunCounted = true;
+    emit usageProgress(reportPrompt, reportCompletion, reportCached);
+}
+
 void ExternalCommandProvider::emitUsage()
 {
+    // Final settlement happens once per segment (one traecli process): it is also called before
+    // timeout/cancel/auto-resume, so consumed tokens are not lost when the process is cut off;
+    // the part already reported incrementally is only topped up to avoid double counting in the
+    // session/task totals.
     if (m_usageEmitted)
         return;
     m_usageEmitted = true;
@@ -1512,23 +2027,50 @@ void ExternalCommandProvider::emitUsage()
     if (threadId.isEmpty())
         threadId = m_resumeSessionId;
     loadTraecliRolloutUsage(threadId);
-    if (m_usagePromptTokens == 0 && m_usageCompletionTokens == 0)
+
+    const int segPrompt = m_usagePromptTokens;
+    const int segCompletion = m_usageCompletionTokens;
+    const int segCached = m_usageCachedTokens;
+    const int segModelCalls = m_usageModelCalls;
+    const int segToolCalls = m_toolCallCount;
+
+    const int deltaPrompt = qMax(0, segPrompt - m_usageReportedPromptTokens);
+    const int deltaCompletion = qMax(0, segCompletion - m_usageReportedCompletionTokens);
+    const int deltaModelCalls = qMax(0, segModelCalls - m_usageReportedModelCalls);
+    const int deltaToolCalls = qMax(0, segToolCalls - m_usageReportedToolCalls);
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 wallMs = m_startedAtMs > 0 ? qMax<qint64>(0, nowMs - m_startedAtMs) : 0;
+    const qint64 deltaWallMs = qMax<qint64>(0, wallMs - m_usageReportedWallMs);
+
+    // Whole-turn totals (across the segments of auto-retry/auto-resume): progress reporting
+    // already accumulated part of it, so only top up the difference here
+    m_turnPromptTokens += deltaPrompt;
+    m_turnCompletionTokens += deltaCompletion;
+    m_turnModelCalls += deltaModelCalls;
+    m_turnToolCalls += deltaToolCalls;
+
+    m_usageReportedPromptTokens = segPrompt;
+    m_usageReportedCompletionTokens = segCompletion;
+    m_usageReportedCachedTokens = segCached;
+    m_usageReportedModelCalls = segModelCalls;
+    m_usageReportedToolCalls = segToolCalls;
+    m_usageReportedWallMs = wallMs;
+
+    if (segPrompt == 0 && segCompletion == 0)
         return;
 
-    const qint64 wallMs = m_startedAtMs > 0
-        ? QDateTime::currentMSecsSinceEpoch() - m_startedAtMs
-        : 0;
-    const int total = m_usagePromptTokens + m_usageCompletionTokens;
+    const int total = segPrompt + segCompletion;
     // Task-level daily accumulation: shares TaskStore with the built-in loop so task budgets stay
     // continuous when switching backends.
-    recordTaskUsage(m_usagePromptTokens, m_usageCompletionTokens, m_toolCallCount,
-                    m_usageModelCalls, wallMs);
-    emit usage(m_usagePromptTokens, m_usageCompletionTokens, total, m_toolCallCount,
-               wallMs, wallMs, m_usageModelCalls);
+    recordTaskUsage(deltaPrompt, deltaCompletion, deltaToolCalls, deltaModelCalls,
+                    deltaWallMs, !m_taskRunCounted);
+    m_taskRunCounted = true;
+    emit usage(segPrompt, segCompletion, total, segToolCalls, wallMs, wallMs, segModelCalls);
 }
 
 void ExternalCommandProvider::recordTaskUsage(int promptTokens, int completionTokens,
-                                              int toolCalls, int rounds, qint64 activeMs)
+                                              int toolCalls, int rounds, qint64 activeMs,
+                                              bool countRun)
 {
     if (m_taskId.isEmpty() || m_projectRoot.isEmpty())
         return;
@@ -1536,12 +2078,15 @@ void ExternalCommandProvider::recordTaskUsage(int promptTokens, int completionTo
     TaskStore store(m_projectRoot);
     TaskRecord record;
     QString error;
-    if (!store.loadOrStart(m_taskId, QString(), &record, &error)) {
+    if (!store.loadOrStart(m_taskId, m_sessionId, &record, &error)) {
         // Task file corrupt or from a newer version: never overwrite user data, just skip this accumulation
         qWarning() << "traecli task usage skipped:" << error;
         return;
     }
-    ++record.runs;
+    if (record.sessionId.isEmpty() && !m_sessionId.isEmpty())
+        record.sessionId = m_sessionId;
+    if (countRun)
+        ++record.runs;
     if (record.title.isEmpty())
         record.title = m_taskTitle;
     record.promptTokens += qMax<qint64>(0, promptTokens);
@@ -1607,8 +2152,13 @@ void ExternalCommandProvider::onFinished(int exitCode, QProcess::ExitStatus stat
 
     teardown();
 
-    if (canceled || failedAlready)
+    if (canceled || failedAlready) {
+        // Even when an error was already reported in the event stream (e.g. turn.failed), do not
+        // lose the tokens already consumed in this segment
+        if (failedAlready && !canceled)
+            emitUsage();
         return;
+    }
 
     if (resumeBroken) {
         emit notice(tr("Failed to resume the traecli session; the expired session was cleared and the"
@@ -1671,6 +2221,8 @@ void ExternalCommandProvider::startFinishGrace()
     m_traecliTimeoutRemainingMs = -1;
     if (m_idleTimeout)
         m_idleTimeout->stop();
+    if (m_toolTimeout)
+        m_toolTimeout->stop();
     m_timeout->stop();
     m_timeout->start(kFinishGraceMs);
 }
@@ -1693,6 +2245,12 @@ void ExternalCommandProvider::noteTraecliToolActivity(bool started)
     if (running) {
         if (m_idleTimeout)
             m_idleTimeout->stop();
+        // If the event stream occasionally loses item.completed, idle and absolute timers are
+        // both paused, so a watchdog is needed to wrap up
+        if (m_toolTimeout) {
+            const int timeoutSec = effectiveShellToolTimeoutSec();
+            m_toolTimeout->start(timeoutSec * 1000 + kToolTimeoutGraceMs);
+        }
         // Tool execution does not count toward the per-turn absolute cap: a build/flash script must
         // not be cut off halfway. A runaway shell is still covered by --shell-tool-timeout.
         if (m_timeout && m_timeout->isActive()) {
@@ -1700,6 +2258,8 @@ void ExternalCommandProvider::noteTraecliToolActivity(bool started)
             m_timeout->stop();
         }
     } else {
+        if (m_toolTimeout)
+            m_toolTimeout->stop();
         if (m_idleTimeout)
             m_idleTimeout->start(qMax(1, m_config.idleTimeoutSec) * 1000);
         if (m_timeout && m_traecliTimeoutRemainingMs > 0) {
@@ -1727,6 +2287,8 @@ bool ExternalCommandProvider::maybeRetry(const QString &message, bool transient)
                    " %1 seconds: %2")
                     .arg(kRetryDelayMs / 1000)
                     .arg(message.simplified().left(200)));
+    // Settle this segment's usage before retrying so it is not lost on replay
+    emitUsage();
     // The old process may still be around: stop it via the cancel path; m_dying reaps it
     // before it exits. Note the request is replayed below, so this end is not a user cancel.
     if (m_proc)
@@ -1769,6 +2331,16 @@ bool ExternalCommandProvider::maybeAutoResume(const QString &reason)
     if (sessionId.isEmpty() || !traecliSessionExists(sessionId))
         return false;
 
+    // A lot of consecutive read-only tools with no file change: most likely spinning in place,
+    // and resuming would only burn another round of tokens; hand the continue decision back to
+    // the user (the notice tells the user they can send "Continue").
+    const int toolsSinceWrite = m_toolCallCount - m_toolCallsAtLastWrite;
+    if (toolsSinceWrite >= kNoProgressToolThreshold) {
+        emit notice(tr("%1 consecutive tool calls with no file changes; treating this as spinning in place and not auto-resuming (to avoid burning more tokens)")
+                        .arg(toolsSinceWrite));
+        return false;
+    }
+
     m_autoResumeUsed = true;
     m_autoResumePending = true;
     // Only one extra automatic attempt per round: once resumed, transient errors do not stack retries
@@ -1777,6 +2349,9 @@ bool ExternalCommandProvider::maybeAutoResume(const QString &reason)
                    " automatically in %1 seconds (%2)")
                     .arg(kRetryDelayMs / 1000)
                     .arg(reason.simplified().left(200)));
+    // Settle this segment's usage before resuming so nothing is lost when counters reset on the
+    // new segment
+    emitUsage();
 
     // Resume keeps the original project/model/task context but swaps the prompt for a "continue"
     // one, without history or attachments: the resumed CLI session already contains the first
@@ -1827,14 +2402,17 @@ void ExternalCommandProvider::onTimeout()
         return;
     }
 
+    // Settle this segment's usage before deciding whether to auto-resume
+    emitUsage();
     QString message = tr("Execution timed out (over %1 seconds accumulated outside tool execution;"
-                         " last event: %2)")
+                         " last event: %2; %3)")
                           .arg(m_config.timeoutSec)
-                          .arg(m_lastTraecliEvent.isEmpty() ? tr("None") : m_lastTraecliEvent);
+                          .arg(lastEventLabel(), turnStatsSummary());
     if (maybeAutoResume(message))
         return;
     if (m_autoResumeUsed)
         message += tr("; already auto-resumed once, not resuming again");
+    message += tr(". Send \"Continue\" to keep going");
     emit failed(message);
     cancel();
 }
@@ -1847,17 +2425,19 @@ void ExternalCommandProvider::onIdleTimeout()
     if (!m_proc || m_traecliFinishing || m_traecliRunningTools > 0)
         return;
 
+    // Settle this segment's usage before deciding whether to resume/retry
+    emitUsage();
     const qint64 waitedSec = m_startedAtMs > 0
         ? (QDateTime::currentMSecsSinceEpoch() - m_startedAtMs) / 1000
         : 0;
-    const QString lastEvent = m_lastTraecliEvent.isEmpty() ? tr("None") : m_lastTraecliEvent;
     QString message =
         tr("Execution timed out (no output for over %1 seconds; last event: %2; unfinished tools:"
-           " %3; %4 seconds elapsed this round)")
+           " %3; %4 seconds elapsed this round; %5)")
             .arg(m_config.idleTimeoutSec)
-            .arg(lastEvent)
+            .arg(lastEventLabel())
             .arg(m_traecliRunningTools)
-            .arg(waitedSec);
+            .arg(waitedSec)
+            .arg(turnStatsSummary());
     // With a traecli session already established, prefer resuming: continue the same session
     // without replaying completed tool calls. Only when no session exists yet (thread.started
     // has not arrived) fall back to the one retry that replays the same request.
@@ -1867,6 +2447,25 @@ void ExternalCommandProvider::onIdleTimeout()
         return;
     if (m_autoResumeUsed)
         message += tr("; already auto-resumed once, not resuming again");
+    message += tr(". Send \"Continue\" to keep going");
+    emit failed(message);
+    cancel();
+}
+
+void ExternalCommandProvider::onToolTimeout()
+{
+    if (!m_proc || m_canceled || m_traecliFinishing || m_traecliRunningTools <= 0)
+        return;
+
+    // A tool still running means it is stuck inside the tool (or the event stream lost the
+    // completion event): settle usage first then end; do not auto-resume here, avoiding
+    // concurrency with old tools that may still be writing to disk.
+    emitUsage();
+    QString message =
+        tr("Tool execution timed out (no completion event after over %1 seconds; last event: %2; %3)")
+            .arg(effectiveShellToolTimeoutSec())
+            .arg(lastEventLabel(), turnStatsSummary());
+    message += tr(". Send \"Continue\" to keep going");
     emit failed(message);
     cancel();
 }
@@ -1876,6 +2475,9 @@ void ExternalCommandProvider::cancel()
     // When the user cancels, pending automatic retries/auto-resumes must be cancelled too
     m_retryPending = false;
     m_autoResumePending = false;
+    // Settle consumed usage before cancelling, otherwise this segment's tokens vanish from
+    // session/task totals
+    emitUsage();
     stopProcess(false);
 }
 
@@ -1911,6 +2513,16 @@ void ExternalCommandProvider::stopProcess(bool immediate, bool killGroup)
         m_idleTimeout->deleteLater();
         m_idleTimeout = nullptr;
     }
+    if (m_toolTimeout) {
+        m_toolTimeout->stop();
+        m_toolTimeout->deleteLater();
+        m_toolTimeout = nullptr;
+    }
+    if (m_usageTimer) {
+        m_usageTimer->stop();
+        m_usageTimer->deleteLater();
+        m_usageTimer = nullptr;
+    }
     m_stdoutBuffer.clear();
     m_stderrBuffer.clear();
 
@@ -1918,11 +2530,24 @@ void ExternalCommandProvider::stopProcess(bool immediate, bool killGroup)
     // thread for up to 5 s. Now it escalates: SIGTERM the whole process group first, then SIGKILL
     // if it is still alive after kCancelGraceMs.
     // With killGroup=false only traecli itself is signalled, keeping the background tasks it spawned.
+    // Killing only traecli's process group is not enough: the CLI's shell tools/background tasks
+    // often open new process groups or even new sessions, so descendants must be collected by
+    // PPID tree while traecli is still alive, then ended together.
+    ExternalKillTree tree;
+#ifdef Q_OS_LINUX
+    if (killGroup && proc->processId() > 0)
+        tree = collectTraecliDescendants(static_cast<qint64>(proc->processId()),
+                                         m_processGroupId);
+#endif
     const qint64 pgid = killGroup ? m_processGroupId : 0;
     m_processGroupId = 0;
 #ifdef Q_OS_UNIX
     if (pgid > 0)
         ::kill(-static_cast<pid_t>(pgid), immediate ? SIGKILL : SIGTERM);
+#endif
+#ifdef Q_OS_LINUX
+    if (killGroup)
+        signalTraecliTree(tree, immediate ? SIGKILL : SIGTERM);
 #endif
     if (immediate) {
         // No event loop during exit: after a hard kill the process must be reaped synchronously,
@@ -1938,25 +2563,48 @@ void ExternalCommandProvider::stopProcess(bool immediate, bool killGroup)
     // m_proc has already been cleared: register the process so shutdown()/the destructor can still
     // find it and finish it synchronously if the app exits within the 3 s grace period.
     m_dying.append(proc);
+    if (killGroup)
+        m_dyingTrees.insert(proc, tree);
+    Q_UNUSED(killGroup)
+    Q_UNUSED(pgid)
+    Q_UNUSED(tree)
 
-    QTimer::singleShot(kCancelGraceMs, proc, [proc, pgid]() {
-        if (proc->state() == QProcess::NotRunning)
-            return;
+    // The fallback timer is hung on this: traecli often exits and triggers deleteLater within a few
+    // hundred ms, and if proc were the context the timer would be destroyed with it, leaving
+    // descendants detached from the original process group without SIGKILL.
+    QPointer<QProcess> dying(proc);
+    QTimer::singleShot(kCancelGraceMs, this, [this, dying, pgid, tree, killGroup]() {
 #ifdef Q_OS_UNIX
+        Q_UNUSED(killGroup)
+        Q_UNUSED(tree)
         if (pgid > 0)
             ::kill(-static_cast<pid_t>(pgid), SIGKILL);
+#else
+        Q_UNUSED(pgid)
+        Q_UNUSED(killGroup)
+        Q_UNUSED(tree)
 #endif
-        proc->kill();
+#ifdef Q_OS_LINUX
+        if (killGroup)
+            signalTraecliTree(tree, SIGKILL);
+#endif
+        if (!dying)
+            return;
+        m_dyingTrees.remove(dying.data());
+        if (dying->state() != QProcess::NotRunning)
+            dying->kill();
     });
 
     // Freed once the process has really exited; one already exiting is scheduled for deletion to avoid a leak
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc]() {
                 m_dying.removeAll(proc);
+                m_dyingTrees.remove(proc);
                 proc->deleteLater();
             });
     if (proc->state() == QProcess::NotRunning) {
         m_dying.removeAll(proc);
+        m_dyingTrees.remove(proc);
         proc->deleteLater();
     }
 }
@@ -1972,6 +2620,16 @@ void ExternalCommandProvider::teardown()
         m_idleTimeout->stop();
         m_idleTimeout->deleteLater();
         m_idleTimeout = nullptr;
+    }
+    if (m_toolTimeout) {
+        m_toolTimeout->stop();
+        m_toolTimeout->deleteLater();
+        m_toolTimeout = nullptr;
+    }
+    if (m_usageTimer) {
+        m_usageTimer->stop();
+        m_usageTimer->deleteLater();
+        m_usageTimer = nullptr;
     }
     m_processGroupId = 0;
     if (m_proc) {
@@ -1989,10 +2647,15 @@ void ExternalCommandProvider::reapDying()
     for (QProcess *proc : dying) {
         if (!proc)
             continue;
+#ifdef Q_OS_LINUX
+        if (m_dyingTrees.contains(proc))
+            signalTraecliTree(m_dyingTrees.value(proc), SIGKILL);
+#endif
         if (proc->state() != QProcess::NotRunning) {
             proc->kill();
             proc->waitForFinished(kShutdownWaitMs);
         }
         delete proc;
     }
+    m_dyingTrees.clear();
 }

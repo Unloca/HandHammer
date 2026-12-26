@@ -727,7 +727,9 @@ void GitTools::registerTools(ToolRegistry &registry) const
             "index vs HEAD and excludes the overlay. Binary files are only flagged, never "
             "inlined. Arguments: {\"path\": \"<optional path or directory prefix>\", \"staged\": "
             "<bool, default false>, \"context_lines\": <1..10, default 3>, \"max_bytes\": "
-            "<default 24000, max 65536>}."),
+            "<default 24000, max 65536>}. When summarizing changes or writing a commit message, "
+            "rely on the returned file list and patch: describe only changes actually present in "
+            "this diff and do not claim pre-existing functions or files were newly added."),
         QJsonObject{
             {QStringLiteral("type"), QStringLiteral("object")},
             {QStringLiteral("properties"),

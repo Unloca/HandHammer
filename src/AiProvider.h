@@ -28,6 +28,8 @@ struct AiRequest
     // Id of the task the session is on: follow-ups and resumed runs of the same task share the
     // same daily accumulation; empty means a new task.
     QString taskId;
+    // Current AI panel session id: links task records to session_id (matches task_id in the session)
+    QString sessionId;
     QVector<QPair<QString, QString>> files;
     // Earlier conversation in this session, oldest first; excludes the current prompt.
     // Tool calls are kept structured (arguments/results): the HTTP backend replays them as
@@ -113,6 +115,10 @@ signals:
     // Workspace checkpoint created by the backend itself (SelfManaged backends). The UI hangs
     // the rollback entry on the matching question.
     void checkpointCreated(const QString &id);
+    // Incremental usage while running (currently traecli only): new prompt/completion/cached
+    // tokens since the last report, used to refresh session totals and task records live; the
+    // final settlement is still given by usage as the whole-segment total.
+    void usageProgress(int promptTokens, int completionTokens, int cachedTokens);
     // Usage stats for one answer (tokens / tool calls / rounds / active time / wall time);
     // backends that do not measure it emit nothing. activeMs excludes time waiting for user
     // confirmation, wallMs includes it.

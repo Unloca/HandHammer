@@ -348,6 +348,9 @@ void MainWindow::sendAiRequest()
 void MainWindow::startAiRequest(const QString &prompt)
 {
     m_aiPreparing = false;
+    m_usageProgressPrompt = 0;
+    m_usageProgressCompletion = 0;
+    m_usageProgressCached = 0;
 
     AiRequestInput input;
     input.prompt = prompt;
@@ -356,6 +359,7 @@ void MainWindow::startAiRequest(const QString &prompt)
     input.promptTokenBudget = m_aiPanel->takeTaskPromptBudget();
     // Follow-ups in the same session keep the current task id so the task's daily accumulation spans answers.
     input.taskId = m_aiPanel->currentTaskId();
+    input.sessionId = m_aiPanel->currentSessionId();
     // traecli session id: if present the next round uses exec resume to keep the tool trace; otherwise a new session starts.
     input.externalSessionId = m_aiPanel->currentExternalSessionId();
     // Include the existing conversation of this session: the external command backend is a new process

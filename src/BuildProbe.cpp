@@ -131,13 +131,36 @@ QStringList testArguments(const QString &regex)
 
 QString joinCommandLine(const QStringList &arguments)
 {
+    // The joined command line is split back by splitCommandLine and checked by
+    // firstUnquotedShellOperator for shell syntax: arguments containing whitespace, quotes,
+    // backslashes or shell operators must be double-quoted and escaped, otherwise the `|` in
+    // `ctest -R "a|b"` is misread as a pipe and backslashes are swallowed when splitting args.
+    const auto quoteArgument = [](const QString &argument) {
+        static const QString kSpecial = QStringLiteral(" \t\n\r|&;<>()$`\"'\\");
+        bool needsQuote = argument.isEmpty();
+        for (const QChar ch : argument) {
+            if (kSpecial.contains(ch) || ch.isSpace()) {
+                needsQuote = true;
+                break;
+            }
+        }
+        if (!needsQuote)
+            return argument;
+        QString quoted;
+        quoted.reserve(argument.size() + 2);
+        quoted += QLatin1Char('"');
+        for (const QChar ch : argument) {
+            if (ch == QLatin1Char('\\') || ch == QLatin1Char('"'))
+                quoted += QLatin1Char('\\');
+            quoted += ch;
+        }
+        quoted += QLatin1Char('"');
+        return quoted;
+    };
+
     QStringList parts;
     parts.reserve(arguments.size());
-    for (const QString &argument : arguments) {
-        if (argument.contains(QLatin1Char(' ')) || argument.contains(QLatin1Char('\t')))
-            parts.append(QLatin1Char('"') + argument + QLatin1Char('"'));
-        else
-            parts.append(argument);
-    }
+    for (const QString &argument : arguments)
+        parts.append(quoteArgument(argument));
     return parts.join(QLatin1Char(' '));
 }

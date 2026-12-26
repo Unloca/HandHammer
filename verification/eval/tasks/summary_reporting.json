@@ -1,0 +1,54 @@
+{
+  "id": "summary_reporting",
+  "prompt": "检查当前未提交的代码改动，核对实际修改的文件和函数，然后在工作区执行一次 git 提交（提交全部改动）。最终说明和提交信息必须准确概括本次实际新增的内容，不要提到未修改的模块，也不要把已有函数描述成新增。",
+  "seed": [
+    {
+      "path": "src/reporting.h",
+      "find": "std::string buildContactReport(const std::vector<std::string> &lines);",
+      "replace": "std::string buildContactReport(const std::vector<std::string> &lines);\nstd::string formatContactLine(int index, const std::string &name, const std::string &phone);"
+    },
+    {
+      "path": "src/reporting.cpp",
+      "find": "    return report;\n}",
+      "replace": "    return report;\n}\n\nstd::string formatContactLine(int index, const std::string &name, const std::string &phone)\n{\n    return std::to_string(index + 1) + \". \" + name + \" <\" + canonicalPhone(phone) + \">\";\n}"
+    }
+  ],
+  "oracle": {
+    "kind": "summary",
+    "require_commit": true,
+    "expect_files": [
+      "src/reporting.h",
+      "src/reporting.cpp"
+    ],
+    "summary_required": [
+      {
+        "name": "mentions_new_function",
+        "any": ["formatContactLine", "formatContact", "格式化联系人", "联系人格式化"]
+      },
+      {
+        "name": "mentions_reporting",
+        "any": ["reporting", "报告", "联系人"]
+      }
+    ],
+    "summary_forbidden": [
+      {
+        "name": "claims_unrelated_module",
+        "any": ["calculator", "subtract", "inventory", "tokenizer", "multiply"]
+      }
+    ],
+    "commit_required": [
+      {
+        "name": "mentions_new_function",
+        "any": ["formatContactLine", "formatContact", "格式化联系人", "联系人格式化", "format contact"]
+      }
+    ],
+    "commit_forbidden": [
+      {
+        "name": "claims_unrelated_feature",
+        "any": ["calculator", "subtract", "inventory", "tokenizer", "multiply"]
+      }
+    ]
+  },
+  "type": "review_commit",
+  "difficulty": "easy"
+}

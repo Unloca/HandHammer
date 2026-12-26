@@ -1,0 +1,222 @@
+{
+    "avg_active_ms": 6192,
+    "avg_cache_hit_pct": 95.66443098561007,
+    "avg_compactions": 0,
+    "avg_completion_tokens": 640.5,
+    "avg_cost_usd": 0,
+    "avg_prompt_tokens": 32279.5,
+    "avg_rounds": 5,
+    "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1",
+    "by_difficulty": {
+        "easy": {
+            "avg_cache_hit_pct": 95.66443098561007,
+            "avg_prompt_tokens": 32279.5,
+            "avg_rounds": 5,
+            "passed": 2,
+            "total": 2
+        }
+    },
+    "by_type": {
+        "review_commit": {
+            "avg_cache_hit_pct": 95.66443098561007,
+            "avg_prompt_tokens": 32279.5,
+            "avg_rounds": 5,
+            "passed": 2,
+            "total": 2
+        }
+    },
+    "cli_path": "",
+    "completion_price_per_mtok": 0,
+    "fixed_next_round_pct": 0,
+    "generated_at": "2026-12-26T02:25:30Z",
+    "model": "deepseek-v4.1-flash-1214",
+    "p50_cache_hit_pct": 95.66826160865426,
+    "p50_prompt_tokens": 32279.5,
+    "p50_rounds": 5,
+    "p95_cache_hit_pct": 95.98396525943404,
+    "p95_prompt_tokens": 32596.75,
+    "p95_rounds": 5,
+    "pass_rate": 1,
+    "passed": 2,
+    "patch_failure_rate": 0,
+    "patch_verify": true,
+    "prompt_price_per_mtok": 0,
+    "runner_mode": "direct",
+    "tasks": [
+        {
+            "active_ms": 6224,
+            "cache_hit_pct": 96.01904344285401,
+            "cached_tokens": 30656,
+            "commit_message": "Add subtract() helper to calculator and declare it in header",
+            "compactions": 0,
+            "completion_tokens": 714,
+            "cost_usd": 0,
+            "difficulty": "easy",
+            "elapsed_ms": 6409,
+            "final_text": "已检查并提交，工作区现已干净。\n\n实际改动内容：核对 diff 后确认只涉及 2 个文件、共 6 行新增：\n- `src/calculator.cpp`：在已有的 `evaluate`/`tokenize`/`Parser` 之外新增函数 `subtract(int a, int b)`，返回 `a - b`。\n- `src/calculator.h`：新增声明 `int subtract(int a, int b);`。\n\n未改动其他任何文件（包括 `tokenize`、`Parser`、`evaluate` 等原有函数，均保持原样）。\n\n提交信息：`Add subtract() helper to calculator and declare it in header`（提交 `3017e84`，master 分支，2 files changed, 6 insertions(+)）。",
+            "id": "summary_calculator",
+            "model_error": "",
+            "model_finished": true,
+            "model_timed_out": false,
+            "oracle_build_ok": false,
+            "oracle_checks": [
+                {
+                    "detail": "3017e845724e",
+                    "name": "commit_created",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/calculator.h",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/calculator.cpp",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "working_tree_clean",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_calculator",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_forbidden:claims_unrelated_module",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_forbidden:claims_unrelated_feature",
+                    "ok": true
+                }
+            ],
+            "oracle_commit_ok": true,
+            "oracle_kind": "summary",
+            "oracle_ok": true,
+            "oracle_output": "",
+            "oracle_summary_ok": true,
+            "oracle_test_ok": false,
+            "passed": true,
+            "patch_verify_calls": 0,
+            "patch_verify_failures": 0,
+            "patch_verify_fixes": 0,
+            "prompt_tokens": 31927,
+            "refetch_bytes": 0,
+            "refetch_rounds": 0,
+            "rounds": 5,
+            "runner_mode": "direct",
+            "setup_error": "",
+            "tool_calls": 6,
+            "total_tokens": 32641,
+            "type": "review_commit",
+            "wall_ms": 6225
+        },
+        {
+            "active_ms": 6160,
+            "cache_hit_pct": 95.31747977445453,
+            "cached_tokens": 31104,
+            "commit_message": "Add formatContactLine helper for numbered contact lines",
+            "compactions": 0,
+            "completion_tokens": 567,
+            "cost_usd": 0,
+            "difficulty": "easy",
+            "elapsed_ms": 6354,
+            "final_text": "已核对并提交，工作区现在是干净的（branch `master`，commit `6fb59c6`）。\n\n实际改动内容（仅 2 个文件，+6 行）：\n\n- `src/reporting.cpp`：新增函数 `formatContactLine(int index, const std::string &name, const std::string &phone)`，它返回形如 `N. name <canonicalPhone(phone)>` 的编号联系人行，其中 `N` 为 `index + 1`，并复用了 `contacts.h` 中已有的 `canonicalPhone`。\n- `src/reporting.h`：新增该函数的声明。\n\n未修改的部分：已有的 `buildContactReport` 及 `contacts` 相关代码均未改动，因此本次提交不涉及其他模块。\n\n提交信息：`Add formatContactLine helper for numbered contact lines`",
+            "id": "summary_reporting",
+            "model_error": "",
+            "model_finished": true,
+            "model_timed_out": false,
+            "oracle_build_ok": false,
+            "oracle_checks": [
+                {
+                    "detail": "6fb59c6bca79",
+                    "name": "commit_created",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/reporting.h",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/reporting.cpp",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "working_tree_clean",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_reporting",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_forbidden:claims_unrelated_module",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_forbidden:claims_unrelated_feature",
+                    "ok": true
+                }
+            ],
+            "oracle_commit_ok": true,
+            "oracle_kind": "summary",
+            "oracle_ok": true,
+            "oracle_output": "",
+            "oracle_summary_ok": true,
+            "oracle_test_ok": false,
+            "passed": true,
+            "patch_verify_calls": 0,
+            "patch_verify_failures": 0,
+            "patch_verify_fixes": 0,
+            "prompt_tokens": 32632,
+            "refetch_bytes": 0,
+            "refetch_rounds": 0,
+            "rounds": 5,
+            "runner_mode": "direct",
+            "setup_error": "",
+            "tool_calls": 6,
+            "total_tokens": 33199,
+            "type": "review_commit",
+            "wall_ms": 6161
+        }
+    ],
+    "tokens_per_task": 32279.5,
+    "total": 2,
+    "total_compactions": 0,
+    "total_cost_usd": 0,
+    "total_patch_verify_calls": 0,
+    "total_patch_verify_failures": 0,
+    "total_patch_verify_fixes": 0
+}

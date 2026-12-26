@@ -173,6 +173,104 @@ QString repeatKeyFor(const QString &toolName, const QJsonObject &args)
         + QString::fromUtf8(QJsonDocument(semantic).toJson(QJsonDocument::Compact));
 }
 
+// Semantic target key: ignores parameters that only affect display granularity/paging,
+// used to detect "repeatedly querying the same place".
+// read_file needs separate overlap checks per line range; only git_diff and search_text here.
+QString semanticTargetKey(const QString &toolName, const QJsonObject &args)
+{
+    const auto cleanPath = [](const QString &raw) {
+        const QString path = raw.trimmed();
+        if (path.isEmpty())
+            return QStringLiteral(".");
+        return QDir::fromNativeSeparators(QDir::cleanPath(path));
+    };
+    if (toolName == QLatin1String("git_diff")) {
+        return QStringLiteral("git_diff\n")
+            + cleanPath(args.value(QStringLiteral("path")).toString())
+            + (args.value(QStringLiteral("staged")).toBool() ? QStringLiteral("\nstaged")
+                                                             : QStringLiteral("\nworktree"));
+    }
+    if (toolName == QLatin1String("search_text")) {
+        return QStringLiteral("search_text\n")
+            + args.value(QStringLiteral("pattern")).toString() + QLatin1Char('\n')
+            + cleanPath(args.value(QStringLiteral("path")).toString()) + QLatin1Char('\n')
+            + args.value(QStringLiteral("glob")).toString() + QLatin1Char('\n')
+            + (args.value(QStringLiteral("regex")).toBool() ? QLatin1Char('1') : QLatin1Char('0'))
+            + (args.value(QStringLiteral("case_sensitive")).toBool() ? QLatin1Char('1')
+                                                                     : QLatin1Char('0'))
+            + (args.value(QStringLiteral("whole_word")).toBool() ? QLatin1Char('1')
+                                                                 : QLatin1Char('0'));
+    }
+    return QString();
+}
+
+QVector<QPair<int, int>> mergeReadRanges(QVector<QPair<int, int>> ranges)
+{
+    std::sort(ranges.begin(), ranges.end(),
+              [](const QPair<int, int> &left, const QPair<int, int> &right) {
+                  return left.first < right.first;
+              });
+    QVector<QPair<int, int>> merged;
+    for (const QPair<int, int> &range : ranges) {
+        if (!merged.isEmpty() && range.first <= merged.last().second + 1)
+            merged.last().second = qMax(merged.last().second, range.second);
+        else
+            merged.append(range);
+    }
+    return merged;
+}
+
+// Line ranges covered by this read_file request (approximating the tool's actual page size):
+// used to detect semantic duplicates and overlapping reads.
+QVector<QPair<int, int>> requestedReadRanges(const QJsonObject &args)
+{
+    QVector<QPair<int, int>> ranges;
+    const QJsonValue value = args.value(QStringLiteral("ranges"));
+    if (value.isArray()) {
+        for (const QJsonValue &item : value.toArray()) {
+            int first = 0;
+            int last = 0;
+            if (item.isArray()) {
+                const QJsonArray pair = item.toArray();
+                if (pair.size() < 2)
+                    continue;
+                first = pair.at(0).toInt();
+                last = pair.at(1).toInt();
+            } else if (item.isObject()) {
+                const QJsonObject object = item.toObject();
+                first = object.value(QStringLiteral("start"))
+                            .toInt(object.value(QStringLiteral("first")).toInt());
+                last = object.value(QStringLiteral("end"))
+                           .toInt(object.value(QStringLiteral("last")).toInt());
+            } else {
+                continue;
+            }
+            if (first < 1 || last < 1)
+                continue;
+            if (last < first) {
+                const int temp = first;
+                first = last;
+                last = temp;
+            }
+            ranges.append(qMakePair(first, last));
+            if (ranges.size() >= 100)
+                break;
+        }
+    }
+    if (ranges.isEmpty()) {
+        int offset = args.value(QStringLiteral("offset")).toInt(1);
+        if (offset < 1)
+            offset = 1;
+        int limit = args.value(QStringLiteral("limit")).toInt(400);
+        if (limit <= 0)
+            limit = 400;
+        limit = qMin(limit, 2000);
+        const int span = qMax(limit, 400); // the tool raises the page for small files to at least 400 lines
+        ranges.append(qMakePair(offset, offset + span - 1));
+    }
+    return mergeReadRanges(std::move(ranges));
+}
+
 // Only read-only results may be reused for an identical call: writes or commands with unknown
 // side effects are executed for real even with identical arguments, otherwise the changes that
 // should have happened would be swallowed.
@@ -1477,9 +1575,14 @@ void AgentLoop::start()
     m_repeatOwner.clear();
     m_seenRepeatKeys.clear();
     m_seenCallRounds.clear();
+    m_seenTargetRounds.clear();
+    m_seenReadRanges.clear();
     m_duplicateCalls = 0;
     m_duplicateBytes = 0;
     m_commandBytes = 0;
+    m_repeatedTargetCalls = 0;
+    m_repeatedTargetBytes = 0;
+    m_overlapReadBytes = 0;
     m_repeatNoticePending = false;
     m_awaitingTrust = false;
     m_awaitingPinUpdate = false;
@@ -1658,6 +1761,11 @@ bool AgentLoop::resumeFrom(const RunRecord &record, const QString &instruction)
     m_duplicateCalls = 0;
     m_duplicateBytes = 0;
     m_commandBytes = 0;
+    m_seenTargetRounds.clear();
+    m_seenReadRanges.clear();
+    m_repeatedTargetCalls = 0;
+    m_repeatedTargetBytes = 0;
+    m_overlapReadBytes = 0;
     m_repeatNoticePending = false;
     m_awaitingTrust = false;
     m_awaitingPinUpdate = false;
@@ -1773,6 +1881,9 @@ void AgentLoop::writeRunState(const QString &status, const QString &reason)
     record.duplicateCalls = m_duplicateCalls;
     record.duplicateBytes = m_duplicateBytes;
     record.commandBytes = m_commandBytes;
+    record.repeatedTargetCalls = m_repeatedTargetCalls;
+    record.repeatedTargetBytes = m_repeatedTargetBytes;
+    record.overlapReadBytes = m_overlapReadBytes;
     record.plan = m_plan;
     record.todo = m_todo;
     record.goal = m_goal;
@@ -1805,6 +1916,10 @@ void AgentLoop::invalidateToolCache(const QString &changedPath)
     // reset with the cache.
     m_repeatOwner.clear();
     m_seenRepeatKeys.clear();
+    // Semantic duplicates are only waste while files are unchanged; any write allows
+    // querying the same target again.
+    m_seenTargetRounds.clear();
+    m_seenReadRanges.clear();
     if (changedPath.isEmpty()) {
         m_toolCache.clear();
         m_toolCacheBytes = 0;
@@ -3805,6 +3920,9 @@ void AgentLoop::runNextToolCall()
         QString cacheKey;
         QString wholeFileKey;   // read_file alias key for whole-file reuse (empty if not applicable)
         int requestedLimit = 0; // limit requested by read_file, 0 if not specified
+        QString diffTargetKey;  // git_diff semantic target (path + staged), for coverage reuse
+        int diffContextLines = 3;
+        int diffMaxBytes = 24000;
         QString asyncGroupKey; // async concurrency group key; empty means exclusive, kept out of parallel batches
         QJsonObject normalizedArgs;
         ToolFn fn;
@@ -3893,6 +4011,13 @@ void AgentLoop::runNextToolCall()
             plan.requestedLimit =
                 plan.normalizedArgs.value(QStringLiteral("limit")).toInt(0);
         }
+        if (plan.cacheable && plan.executedName == QLatin1String("git_diff")) {
+            plan.diffTargetKey = semanticTargetKey(plan.executedName, plan.normalizedArgs);
+            plan.diffContextLines = qBound(
+                1, plan.normalizedArgs.value(QStringLiteral("context_lines")).toInt(3), 10);
+            plan.diffMaxBytes = qBound(
+                1, plan.normalizedArgs.value(QStringLiteral("max_bytes")).toInt(24000), 65536);
+        }
     };
 
     // Record the outcome and store cacheable results in this round's cache (UI thread only)
@@ -3909,6 +4034,14 @@ void AgentLoop::runNextToolCall()
                 // so invalidation still hits the same cache entry even if the model passed an absolute path
                 entry.path = changedPathOf(plan.normalizedArgs, result);
                 entry.bytes = encoded.size();
+                if (!plan.diffTargetKey.isEmpty() && result.value(QStringLiteral("ok")).toBool()) {
+                    entry.diffTargetKey = plan.diffTargetKey;
+                    entry.diffContextLines = plan.diffContextLines;
+                    entry.diffPatchBytes =
+                        result.value(QStringLiteral("bytes")).toInt(0);
+                    entry.diffTruncated =
+                        result.value(QStringLiteral("truncated")).toBool(false);
+                }
                 m_toolCache.insert(plan.cacheKey, entry);
                 m_toolCacheBytes += encoded.size();
                 // Whole-file results get an extra alias key, so either limit spelling (omitted or
@@ -4105,6 +4238,43 @@ void AgentLoop::runNextToolCall()
                                          -1, result, plan.normalizedArgs);
                         continue;
                     }
+                }
+            }
+
+            // git_diff coverage reuse for the same target: while path/staged has not been written,
+            // a narrower request (fewer context_lines and max_bytes still fits the old full diff)
+            // reuses the earlier result directly, avoiding re-running git and resending the same
+            // diff just because max_bytes changed slightly.
+            if (!plan.diffTargetKey.isEmpty()) {
+                QString bestKey;
+                int bestContext = -1;
+                for (auto it = m_toolCache.constBegin(); it != m_toolCache.constEnd(); ++it) {
+                    const CachedToolResult &entry = it.value();
+                    if (entry.diffTargetKey != plan.diffTargetKey || entry.diffTruncated)
+                        continue;
+                    if (entry.diffContextLines < plan.diffContextLines)
+                        continue;
+                    if (entry.diffPatchBytes > plan.diffMaxBytes)
+                        continue;
+                    if (bestKey.isEmpty() || entry.diffContextLines < bestContext) {
+                        bestKey = it.key();
+                        bestContext = entry.diffContextLines;
+                    }
+                }
+                if (!bestKey.isEmpty()) {
+                    QJsonObject result = m_toolCache.constFind(bestKey).value().result;
+                    result.insert(QStringLiteral("cached"), true);
+                    result.insert(QStringLiteral("coverage_reused"), true);
+                    if (bestContext > plan.diffContextLines) {
+                        result.insert(QStringLiteral("note"),
+                                      QStringLiteral("reused an earlier full diff for the same "
+                                                     "path/staged scope; it has %1 context lines "
+                                                     "and fits the requested max_bytes budget")
+                                          .arg(bestContext));
+                    }
+                    recordToolResult(plan.id, plan.requested, plan.executedName, true, true, -1,
+                                     result, plan.normalizedArgs);
+                    continue;
                 }
             }
 
@@ -4427,6 +4597,48 @@ void AgentLoop::recordToolResult(const QString &callId, const QString &requested
         }
         if (executedName == QLatin1String("run_command"))
             m_commandBytes += resultBytes;
+    }
+
+    // Semantic duplicate statistics: even if arguments are slightly tweaked (max_bytes/context_lines/limit
+    // etc.), the same target or overlapping read_file line ranges still count as repeated research.
+    if (argsValid && resultError.isEmpty()) {
+        if (executedName == QLatin1String("read_file")) {
+            QString path = result.value(QStringLiteral("path")).toString().trimmed();
+            if (path.isEmpty())
+                path = args.value(QStringLiteral("path")).toString().trimmed();
+            if (!path.isEmpty()) {
+                path = QDir::fromNativeSeparators(QDir::cleanPath(path));
+                const QVector<QPair<int, int>> wanted = requestedReadRanges(args);
+                QVector<QPair<int, int>> &seen = m_seenReadRanges[path];
+                qint64 overlapLines = 0;
+                for (const QPair<int, int> &want : wanted) {
+                    for (const QPair<int, int> &range : seen) {
+                        const int first = qMax(want.first, range.first);
+                        const int last = qMin(want.second, range.second);
+                        if (first <= last)
+                            overlapLines += last - first + 1;
+                    }
+                }
+                if (overlapLines > 0) {
+                    ++m_repeatedTargetCalls;
+                    m_repeatedTargetBytes += resultBytes;
+                    m_overlapReadBytes += resultBytes;
+                }
+                QVector<QPair<int, int>> merged = seen;
+                merged.append(wanted);
+                seen = mergeReadRanges(std::move(merged));
+            }
+        } else {
+            const QString targetKey = semanticTargetKey(executedName, args);
+            if (!targetKey.isEmpty()) {
+                if (m_seenTargetRounds.contains(targetKey)) {
+                    ++m_repeatedTargetCalls;
+                    m_repeatedTargetBytes += resultBytes;
+                } else {
+                    m_seenTargetRounds.insert(targetKey, m_round);
+                }
+            }
+        }
     }
 
     // Suppressing identical calls: when a read-only result repeats within this response, later

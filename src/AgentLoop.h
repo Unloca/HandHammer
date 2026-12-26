@@ -432,6 +432,11 @@ private:
         // write invalidates
         QString path;
         qint64 bytes = 0;
+        // git_diff coverage reuse: a narrower request for the same path/staged can reuse the full diff.
+        QString diffTargetKey;
+        int diffContextLines = 0;
+        int diffPatchBytes = 0;
+        bool diffTruncated = true;
     };
     QHash<QString, CachedToolResult> m_toolCache;
     qint64 m_toolCacheBytes = 0;
@@ -462,6 +467,14 @@ private:
     qint64 m_duplicateCalls = 0;
     qint64 m_duplicateBytes = 0;
     qint64 m_commandBytes = 0;
+    // Semantic duplicates: repeated research of the same target (git_diff same path/staged,
+    // search_text same query, read_file overlapping ranges); tweaked arguments still count,
+    // without relying on an identical call signature.
+    QHash<QString, int> m_seenTargetRounds;
+    QHash<QString, QVector<QPair<int, int>>> m_seenReadRanges;
+    qint64 m_repeatedTargetCalls = 0;
+    qint64 m_repeatedTargetBytes = 0;
+    qint64 m_overlapReadBytes = 0;
     bool m_repeatNoticePending = false;
     int m_round = 0;      // Rounds started
     int m_attempt = 0;    // Retries already made in the current round

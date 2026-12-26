@@ -1,0 +1,222 @@
+{
+    "avg_active_ms": 7414.5,
+    "avg_cache_hit_pct": 95.28552595785641,
+    "avg_compactions": 0,
+    "avg_completion_tokens": 767.5,
+    "avg_cost_usd": 0,
+    "avg_prompt_tokens": 47789,
+    "avg_rounds": 7,
+    "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1",
+    "by_difficulty": {
+        "easy": {
+            "avg_cache_hit_pct": 95.28552595785641,
+            "avg_prompt_tokens": 47789,
+            "avg_rounds": 7,
+            "passed": 2,
+            "total": 2
+        }
+    },
+    "by_type": {
+        "review_commit": {
+            "avg_cache_hit_pct": 95.28552595785641,
+            "avg_prompt_tokens": 47789,
+            "avg_rounds": 7,
+            "passed": 2,
+            "total": 2
+        }
+    },
+    "cli_path": "",
+    "completion_price_per_mtok": 0,
+    "fixed_next_round_pct": 0,
+    "generated_at": "2026-12-26T02:24:47Z",
+    "model": "deepseek-v4.1-flash-1214",
+    "p50_cache_hit_pct": 95.28292137930171,
+    "p50_prompt_tokens": 47789,
+    "p50_rounds": 7,
+    "p95_cache_hit_pct": 95.7921176706428,
+    "p95_prompt_tokens": 47987,
+    "p95_rounds": 7,
+    "pass_rate": 1,
+    "passed": 2,
+    "patch_failure_rate": 0,
+    "patch_verify": true,
+    "prompt_price_per_mtok": 0,
+    "runner_mode": "direct",
+    "tasks": [
+        {
+            "active_ms": 6764,
+            "cache_hit_pct": 94.71714772225609,
+            "cached_tokens": 45056,
+            "commit_message": "Add subtract function to calculator\n\nDeclare subtract(int a, int b) in src/calculator.h and implement it in src/calculator.cpp (returns a - b).",
+            "compactions": 0,
+            "completion_tokens": 755,
+            "cost_usd": 0,
+            "difficulty": "easy",
+            "elapsed_ms": 6955,
+            "final_text": "已完成提交，工作区干净。\n\n核对到的实际改动，仅涉及两个文件，共新增 6 行，无删除：\n\n- `src/calculator.h`：在已有 `evaluate` 声明之后新增函数声明 `int subtract(int a, int b);`。\n- `src/calculator.cpp`：新增函数定义 `int subtract(int a, int b) { return a - b; }`。\n\n已有内容（`tokenize`、`Parser`、`evaluate` 等）均未改动；没有新增或修改其他文件。\n\n提交信息：\n```\nAdd subtract function to calculator\n\nDeclare subtract(int a, int b) in src/calculator.h and implement it in src/calculator.cpp (returns a - b).\n```\n提交结果：`master` 分支提交 `5eee86b`，`2 files changed, 6 insertions(+)`。",
+            "id": "summary_calculator",
+            "model_error": "",
+            "model_finished": true,
+            "model_timed_out": false,
+            "oracle_build_ok": false,
+            "oracle_checks": [
+                {
+                    "detail": "5eee86bd8d2b",
+                    "name": "commit_created",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/calculator.h",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/calculator.cpp",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "working_tree_clean",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_calculator",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_forbidden:claims_unrelated_module",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_forbidden:claims_unrelated_feature",
+                    "ok": true
+                }
+            ],
+            "oracle_commit_ok": true,
+            "oracle_kind": "summary",
+            "oracle_ok": true,
+            "oracle_output": "",
+            "oracle_summary_ok": true,
+            "oracle_test_ok": false,
+            "passed": true,
+            "patch_verify_calls": 0,
+            "patch_verify_failures": 0,
+            "patch_verify_fixes": 0,
+            "prompt_tokens": 47569,
+            "refetch_bytes": 0,
+            "refetch_rounds": 0,
+            "rounds": 7,
+            "runner_mode": "direct",
+            "setup_error": "",
+            "tool_calls": 8,
+            "total_tokens": 48324,
+            "type": "review_commit",
+            "wall_ms": 6767
+        },
+        {
+            "active_ms": 8065,
+            "cache_hit_pct": 95.84869503634735,
+            "cached_tokens": 46016,
+            "commit_message": "reporting: add formatContactLine for numbered contact output\n\nDeclare and implement formatContactLine(index, name, phone) in src/reporting.h and src/reporting.cpp, producing a 1-based numbered line \"<n>. <name> <<phone>>\" with the phone passed through canonicalPhone(). Existing buildContactReport behavior is unchanged.",
+            "compactions": 0,
+            "completion_tokens": 780,
+            "cost_usd": 0,
+            "difficulty": "easy",
+            "elapsed_ms": 8260,
+            "final_text": "已完成提交（commit `c80458a`，工作区已干净）。\n\n**本次实际改动（2 个文件，+6 行，无删除）**\n\n- `src/reporting.h`：新增一个函数声明 `std::string formatContactLine(int index, const std::string &name, const std::string &phone);`\n- `src/reporting.cpp`：新增该函数的实现，返回 `<index+1>. <name> <canonicalPhone(phone)>`，即序号从 1 开始，电话号码先经已有的 `canonicalPhone()` 规范化。\n\n未修改的部分：已有的 `buildContactReport()` 以及 `contacts.h`、`contacts.cpp` 等其他模块均未改动，本次提交不涉及它们。\n\n**提交信息**\n\n```\nreporting: add formatContactLine for numbered contact output\n\nDeclare and implement formatContactLine(index, name, phone) in\nsrc/reporting.h and src/reporting.cpp, producing a 1-based numbered line\n\"<n>. <name> <<phone>>\" with the phone passed through canonicalPhone().\nExisting buildContactReport behavior is unchanged.\n```",
+            "id": "summary_reporting",
+            "model_error": "",
+            "model_finished": true,
+            "model_timed_out": false,
+            "oracle_build_ok": false,
+            "oracle_checks": [
+                {
+                    "detail": "c80458a5d1d0",
+                    "name": "commit_created",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/reporting.h",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_file:src/reporting.cpp",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "working_tree_clean",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_required:mentions_reporting",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "summary_forbidden:claims_unrelated_module",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_required:mentions_new_function",
+                    "ok": true
+                },
+                {
+                    "detail": "",
+                    "name": "commit_forbidden:claims_unrelated_feature",
+                    "ok": true
+                }
+            ],
+            "oracle_commit_ok": true,
+            "oracle_kind": "summary",
+            "oracle_ok": true,
+            "oracle_output": "",
+            "oracle_summary_ok": true,
+            "oracle_test_ok": false,
+            "passed": true,
+            "patch_verify_calls": 0,
+            "patch_verify_failures": 0,
+            "patch_verify_fixes": 0,
+            "prompt_tokens": 48009,
+            "refetch_bytes": 0,
+            "refetch_rounds": 0,
+            "rounds": 7,
+            "runner_mode": "direct",
+            "setup_error": "",
+            "tool_calls": 8,
+            "total_tokens": 48789,
+            "type": "review_commit",
+            "wall_ms": 8067
+        }
+    ],
+    "tokens_per_task": 47789,
+    "total": 2,
+    "total_compactions": 0,
+    "total_cost_usd": 0,
+    "total_patch_verify_calls": 0,
+    "total_patch_verify_failures": 0,
+    "total_patch_verify_fixes": 0
+}

@@ -25,7 +25,9 @@ const char *kToolInstruction =
     "read_current_file for the file the user has open, read_selection for the current selection, "
     "system_info for hardware and toolchain details. "
     "Narrow search_text with path/glob and read only the matched lines; prefer one larger read "
-    "window or a ranges list over many small overlapping slices. search_text also scans an "
+    "window or a ranges list over many small overlapping slices. For search_text, set regex=true "
+    "when the pattern uses alternation (foo|bar), .*, or \\b word boundaries; literal searches "
+    "with these metacharacters that find nothing are retried once as regex. search_text also scans an "
     "explicitly given path under build*/out*/hidden; those directories are skipped only when no "
     "path names them. Batch independent tool calls in the same turn (for example several "
     "read_file/search_text calls) instead of sending them one per turn: every turn resends the "
@@ -157,7 +159,12 @@ QString PromptBuilder::gitInstruction()
         "additions/deletions and a unified patch; pass `path` to narrow the diff, `staged=true` "
         "to compare the index against HEAD, and a smaller `max_bytes` when the patch is "
         "truncated. Working-tree diffs already include untracked files and pending staged edits, "
-        "so do not re-read a file just to see whether it changed.");
+        "so do not re-read a file just to see whether it changed. Before writing a final summary "
+        "or a commit message, base it on the current git_status/git_diff file list and actual "
+        "added/removed lines; do not claim pre-existing functions or files were added, and do not "
+        "describe changes that are not present in the current diff. If the diff is large or "
+        "truncated, rerun git_diff with path or a larger max_bytes so the summary covers the real "
+        "changes.");
     return PromptLibrary::load(QStringLiteral("git_tool_instruction"), fallback);
 }
 

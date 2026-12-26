@@ -135,6 +135,36 @@ QVector<QPair<int, int>> subtractCoveredRanges(const QVector<QPair<int, int>> &w
     return gaps;
 }
 
+// High-confidence regex signals: only auto-switch to regex when there is clear alternation,
+// wildcard, or common escape, to avoid treating common literal code like foo() or operator-> as regex.
+bool looksLikeRegexPattern(const QString &pattern)
+{
+    bool escaped = false;
+    bool prevUnescapedDot = false;
+    for (int i = 0; i < pattern.size(); ++i) {
+        const QChar ch = pattern.at(i);
+        if (escaped) {
+            if (ch == QLatin1Char('b') || ch == QLatin1Char('d')
+                || ch == QLatin1Char('s') || ch == QLatin1Char('w'))
+                return true;
+            escaped = false;
+            prevUnescapedDot = false;
+            continue;
+        }
+        if (ch == QLatin1Char('\\')) {
+            escaped = true;
+            prevUnescapedDot = false;
+            continue;
+        }
+        if ((ch == QLatin1Char('*') || ch == QLatin1Char('+')) && prevUnescapedDot)
+            return true;
+        if (ch == QLatin1Char('|') && i > 0 && i + 1 < pattern.size())
+            return true;
+        prevUnescapedDot = ch == QLatin1Char('.');
+    }
+    return false;
+}
+
 } // namespace
 
 ProjectTools::ProjectTools(Context context)
@@ -900,10 +930,13 @@ void ProjectTools::registerTools(ToolRegistry &registry) const
         QStringLiteral("Search text across project files (like grep). Arguments: "
                        "{\"pattern\": \"<text or regex>\", \"path\": \"<relative dir or file, "
                        "optional>\", \"glob\": \"<file name glob, optional>\", \"regex\": "
-                       "<optional bool, treat pattern as a regular expression>, \"case_sensitive\": "
+                       "<optional bool, treat pattern as a regular expression; set true for "
+                       "alternation like foo|bar>, \"case_sensitive\": "
                        "<optional bool>, \"whole_word\": <optional bool>, \"context_lines\": "
                        "<optional 0-10, lines before and after each hit>, \"limit\": <optional, "
                        "default 100, max 200>, \"offset\": <optional, skip this many matches>}. "
+                       "Literal searches containing regex metacharacters that find nothing are "
+                       "retried once as regex and marked regex_inferred. "
                        "Returns matching file, line number, line text and "
                        "optional context lines. When truncated is true, truncated_by says why and "
                        "next_offset is the offset to pass to continue reading matches. Uses the "
@@ -924,7 +957,11 @@ void ProjectTools::registerTools(ToolRegistry &registry) const
                  {QStringLiteral("whole_word"),
                   QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}},
                  {QStringLiteral("regex"),
-                  QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}},
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                              {QStringLiteral("description"),
+                               QStringLiteral("Set true when pattern uses regular expression "
+                                              "syntax such as foo|bar alternation, .*, or \\b "
+                                              "word boundaries.")}}},
                  {QStringLiteral("context_lines"),
                   QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}},
                  {QStringLiteral("limit"),
@@ -1107,11 +1144,14 @@ void ProjectTools::registerTools(ToolRegistry &registry) const
             options.wholeWord = argBool(args, "whole_word");
             options.regex = argBool(args, "regex");
             options.contextLines = qBound(0, argInt(args, "context_lines", 0), 10);
-            // An invalid regex gets an immediate error, so the model does not retry over empty results
-            if (options.regex) {
-                const QRegularExpression probe(
+            const auto regexPattern = [&]() {
+                return QRegularExpression(
                     pattern, options.caseSensitive ? QRegularExpression::NoPatternOption
                                                    : QRegularExpression::CaseInsensitiveOption);
+            };
+            // An invalid regex gets an immediate error, so the model does not retry over empty results
+            if (options.regex) {
+                const QRegularExpression probe = regexPattern();
                 if (!probe.isValid())
                     return QJsonObject{{QStringLiteral("error"),
                                         QStringLiteral("invalid regular expression: ")
@@ -1124,8 +1164,30 @@ void ProjectTools::registerTools(ToolRegistry &registry) const
             // offset from being abused.
             options.limit = qMin(2000, offset + limit + 1); // one extra to detect remaining hits
 
-            const QVector<SearchHit> hits = IndexBuilder::searchText(
+            QVector<SearchHit> hits = IndexBuilder::searchText(
                 root, files, pattern, options, nullptr, stagedEdits);
+            bool regexInferred = false;
+            bool regexRetriedEmpty = false;
+            // Models occasionally pass regexes like foo|bar as literal text and forget regex:
+            // on a literal zero-hit search with high-confidence regex signals, retry once as regex
+            // automatically to save a whole model round trip.
+            if (!options.regex && hits.isEmpty() && !files.isEmpty()
+                && looksLikeRegexPattern(pattern)) {
+                const QRegularExpression probe = regexPattern();
+                if (probe.isValid()) {
+                    SearchOptions regexOptions = options;
+                    regexOptions.regex = true;
+                    const QVector<SearchHit> regexHits = IndexBuilder::searchText(
+                        root, files, pattern, regexOptions, nullptr, stagedEdits);
+                    if (!regexHits.isEmpty()) {
+                        hits = regexHits;
+                        options.regex = true;
+                        regexInferred = true;
+                    } else {
+                        regexRetriedEmpty = true;
+                    }
+                }
+            }
 
             constexpr int kMaxSearchPayloadBytes = 40 * 1024;
             QJsonArray matches;
@@ -1155,6 +1217,14 @@ void ProjectTools::registerTools(ToolRegistry &registry) const
                                {QStringLiteral("files_truncated"), filesTruncated},
                                {QStringLiteral("pending"), !stagedEdits->isEmpty()
                                                                || !stagedDeletes->isEmpty()}};
+            if (regexInferred) {
+                result.insert(QStringLiteral("regex"), true);
+                result.insert(QStringLiteral("regex_inferred"), true);
+                result.insert(QStringLiteral("note"),
+                              QStringLiteral("literal search had no matches; retried with "
+                                             "regex=true because the pattern contains regex "
+                                             "metacharacters"));
+            }
             if (truncated) {
                 result.insert(QStringLiteral("truncated_by"),
                               byteLimited ? QStringLiteral("bytes") : QStringLiteral("limit"));
@@ -1182,12 +1252,20 @@ void ProjectTools::registerTools(ToolRegistry &registry) const
                             break;
                         }
                     }
-                    if (hasMeta)
-                        hints << QStringLiteral("pattern contains regex metacharacters but "
-                                                "\"regex\" is false, so it was matched "
-                                                "literally; set \"regex\": true to treat it as a "
-                                                "regular expression, or remove/escape the "
-                                                "metacharacters for a literal search");
+                    if (hasMeta) {
+                        if (regexRetriedEmpty) {
+                            hints << QStringLiteral("pattern contains regex metacharacters but "
+                                                    "\"regex\" is false; a literal search and an "
+                                                    "automatic regex retry both matched nothing, "
+                                                    "so check the pattern or search scope");
+                        } else {
+                            hints << QStringLiteral("pattern contains regex metacharacters but "
+                                                    "\"regex\" is false, so it was matched "
+                                                    "literally; set \"regex\": true to treat it as a "
+                                                    "regular expression, or remove/escape the "
+                                                    "metacharacters for a literal search");
+                        }
+                    }
                 }
                 // The explicit glob matched no files: likely a suffix missing from the index, or a bad path.
                 if (files.isEmpty()) {

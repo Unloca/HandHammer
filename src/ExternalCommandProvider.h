@@ -7,12 +7,22 @@
 #include "AiProvider.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QProcess>
 #include <QStringList>
 #include <QVector>
 
 class QJsonObject;
 class QTimer;
+
+// traecli descendant process tree to clean up: the CLI's shell tools/background tasks often leave
+// the original process group, so on cancel end the whole descendant set by pid / their own groups
+// in addition to the original process group.
+struct ExternalKillTree
+{
+    QVector<qint64> pids;
+    QVector<qint64> groups;
+};
 
 // Mode 1: use a configurable external command as the AI backend.
 // Request mode (requestMode):
@@ -42,6 +52,10 @@ public:
         // idle timing separately, so long commands are not killed by mistake.
         int idleTimeoutSec = 600;
         int timeoutSec = 1800;     // absolute cap per request, so constant output cannot run forever
+        // Interval (ms) for periodic incremental usage reports while running; 0 disables it and
+        // only reports once at the end. Affects traecli mode only: periodically re-reads new
+        // token_usage_record entries from the rollout.
+        int usageProgressIntervalMs = 3000;
         QString requestMode = QStringLiteral("jsonl"); // "jsonl" / "plain" / "traecli"
         // traecli only: pin a built-in model (maps to `traecli exec --model <name>`).
         // Empty appends no argument, leaving TRAE CLI on its own default model.
@@ -92,7 +106,9 @@ private:
     // killGroup=false stops only traecli itself, keeping the background tasks it spawned
     // (detached build/log processes)
     void stopProcess(bool immediate, bool killGroup = true);
-    void startRequest(const AiRequest &request);
+    // newTurn=true means the user started a new request: reset whole-turn totals (across the
+    // segments of auto-retry/auto-resume)
+    void startRequest(const AiRequest &request, bool newTurn = false);
     // One automatic retry for transient network/sign-in errors. Only takes effect in traecli
     // mode, when this round has not run any tool and delivered no answer text, so requests
     // with side effects are not replayed.
@@ -110,15 +126,24 @@ private:
     void emitTraecliCommandTrace(const QJsonObject &item);
     void emitTraecliFileChangeTrace(const QJsonObject &item);
     void emitTraecliTaskNotificationTrace(const QJsonObject &item);
+    // The same command may be reported multiple times by the event stream (after backgrounding,
+    // TaskStop changes the status to failed/-1); remember the last status by item id to avoid
+    // duplicate traces and false failures.
+    bool shouldRecordTraecliCommandCompletion(const QJsonObject &item);
     // traecli usage: prefer usage/token_usage_record from the event stream; when absent,
     // read the session's rollout file to fill it in (--json does not guarantee forwarding
     // token_usage_record).
     void recordTraecliUsage(const QJsonObject &usage, bool countModelCall = true);
     bool loadTraecliRolloutUsage(const QString &threadId);
     // Accumulate this round's traecli usage into TaskStore: shares the task/daily budget
-    // with the in-house loop, so switching backends does not interrupt it
+    // with the in-house loop, so switching backends does not interrupt it.
+    // countRun is true only on the first successful record of each segment; periodic incremental
+    // reports do not add runs again.
     void recordTaskUsage(int promptTokens, int completionTokens, int toolCalls, int rounds,
-                         qint64 activeMs);
+                         qint64 activeMs, bool countRun);
+    // Periodically re-read new rollout records while running and push token increments to the
+    // UI/task store
+    void flushUsageProgress();
     // Check whether the traecli session still exists (rollout file present): if not, do not
     // resume, start a fresh round and fall back to textual history, so a "session cleaned up"
     // does not turn into a request failure.
@@ -132,7 +157,18 @@ private:
     void onFinished(int exitCode, QProcess::ExitStatus status);
     void onTimeout();      // absolute duration cap
     void onIdleTimeout();  // no output for a long time
+    void onToolTimeout();  // no completion event long after a tool started (guards lost events)
     void startFinishGrace(); // wrap-up grace period left to the process after turn.completed
+    // Readable event name for timeout messages (translated from m_lastTraecliEvent)
+    QString lastEventLabel() const;
+    // Whole-turn accumulated usage/elapsed summary: sums across auto-resumed segments so timeout
+    // messages show the real cost
+    QString turnStatsSummary() const;
+    // Per-shell-tool timeout cap in seconds: explicit command-line option first, else timeoutSec
+    int effectiveShellToolTimeoutSec() const;
+    // Tool call completion counter: file changes reset the no-progress counter; a warning fires
+    // after consecutive read-only investigation reaches the threshold
+    void noteToolCompleted(bool wroteFiles);
     // Pause the idle timer while traecli tools run: a silent long build is not stuck, and
     // real shell timeouts are covered by --shell-tool-timeout. A counter handles parallel
     // tool batches.
@@ -153,8 +189,20 @@ private:
     // those processes separately so shutdown()/the destructor can still find them and wrap
     // up synchronously (otherwise they would be destroyed while Running).
     QVector<QProcess *> m_dying;
+    // Descendant process trees collected on cancel: traecli exiting first does not affect the
+    // SIGKILL fallback after the grace period
+    QHash<QProcess *, ExternalKillTree> m_dyingTrees;
+    // traecli command_execution item id -> recorded status
+    QHash<QString, QString> m_traecliCommandStates;
+    // live --json events carry no duration: use the local item.started time for command duration
+    QHash<QString, qint64> m_traecliItemStartedMs;
+    // Recorded backgrounded command text -> count; identifies failed/-1 duplicate reports with new
+    // item ids caused by TaskStop in the live stream
+    QHash<QString, int> m_traecliBackgroundedCommands;
     QTimer *m_timeout = nullptr;      // absolute duration cap / finish grace
     QTimer *m_idleTimeout = nullptr;  // idle timeout: restarted on every output
+    QTimer *m_toolTimeout = nullptr;  // tool-phase watchdog: fallback when observation after item.started never completes
+    QTimer *m_usageTimer = nullptr;   // periodically re-read rollout and report usage increments while running
     // Process group id of the child (started with setsid on Linux, so cancelling can end
     // its spawned children too)
     qint64 m_processGroupId = 0;
@@ -166,9 +214,9 @@ private:
     bool m_retryUsed = false;    // whether this round has already used the automatic retry
     bool m_autoResumePending = false; // auto-resume scheduled after a timeout, waiting for the delay timer
     bool m_autoResumeUsed = false;    // whether this round has already used timeout auto-resume
-    // Last traecli event (type; item events include the item type): timeout messages use it
-    // to show where it got stuck
+    // Last traecli event (type; item events include the item type) and a short detail (command/path)
     QString m_lastTraecliEvent;
+    QString m_lastTraecliDetail;
     // Automatic retry needs to replay the same request; only the latest send is kept
     AiRequest m_lastRequest;
     bool m_traecliAnswered = false; // whether agent_message was already received in traecli mode
@@ -201,9 +249,38 @@ private:
     int m_usageModelCalls = 0;
     int m_toolCallCount = 0;
     bool m_usageEmitted = false;
+    // Cumulative values already reported incrementally while running (current segment); final
+    // settlement only tops up the difference to avoid double-counting session/task totals
+    int m_usageReportedPromptTokens = 0;
+    int m_usageReportedCompletionTokens = 0;
+    int m_usageReportedCachedTokens = 0;
+    int m_usageReportedModelCalls = 0;
+    int m_usageReportedToolCalls = 0;
+    qint64 m_usageReportedWallMs = 0;
+    bool m_taskRunCounted = false;
+    // Rollout incremental read state: every 3 seconds only read new bytes, avoiding re-reading
+    // the whole file in long sessions
+    QString m_rolloutResolvedThreadId;
+    QString m_rolloutResolvedPath;
+    QString m_rolloutUsagePath;
+    qint64 m_rolloutUsageOffset = 0;
+    bool m_rolloutUsageStarted = false;
+    bool m_rolloutUsageSeeded = false;
+    // Whole-turn totals: reset only when the user starts a new turn, so the real turn cost is
+    // still shown after auto-resume ends
+    qint64 m_turnStartedAtMs = 0;
+    int m_turnPromptTokens = 0;
+    int m_turnCompletionTokens = 0;
+    int m_turnModelCalls = 0;
+    int m_turnToolCalls = 0;
+    // Progress detection: tool count at the last file change; too many consecutive read-only
+    // tools suppress auto-resume
+    int m_toolCallsAtLastWrite = 0;
+    bool m_noProgressWarned = false;
     // Task-level accumulation: shares TaskStore with the in-house loop, and traecli tokens
     // also count toward the daily task budget
     QString m_taskId;
+    QString m_sessionId;
     QString m_projectRoot;
     QString m_taskTitle;
 };

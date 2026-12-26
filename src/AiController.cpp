@@ -69,6 +69,7 @@ bool AiController::sendInput(const AiRequestInput &input)
     request.projectRoot = m_projectRoot;
     request.promptTokenBudget = input.promptTokenBudget;
     request.taskId = input.taskId;
+    request.sessionId = input.sessionId;
     request.externalSessionId = input.externalSessionId;
     request.history = input.history;
     request.activeFile = input.activeFile;

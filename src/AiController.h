@@ -61,6 +61,8 @@ struct AiRequestInput
     qint64 promptTokenBudget = 0;
     // Current task id of the session: follow-up turns of one task accumulate together; empty creates a new task
     QString taskId;
+    // Current AI panel session id: written into task records to trace back to the conversation
+    QString sessionId;
     // Existing session id of the external backend; when non-empty it resumes, see AiRequest::externalSessionId
     QString externalSessionId;
     QString activeFile;              // path relative to the project root, empty means no file open

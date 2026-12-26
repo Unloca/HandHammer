@@ -131,6 +131,7 @@ ToolTraceText describeToolTrace(const QJsonObject &event)
     const bool hasBytes = event.contains(QStringLiteral("result_bytes"));
     const int bytes = event.value(QStringLiteral("result_bytes")).toInt();
     const bool truncated = event.value(QStringLiteral("truncated")).toBool();
+    const bool backgrounded = event.value(QStringLiteral("backgrounded")).toBool();
     const bool ok = event.value(QStringLiteral("ok")).toBool(true);
     const bool noTests = event.value(QStringLiteral("no_tests")).toBool();
     const QString buildDir = event.value(QStringLiteral("build_dir")).toString();
@@ -165,6 +166,8 @@ ToolTraceText describeToolTrace(const QJsonObject &event)
     if (hasBytes)
         parts << (bytes >= 1024 ? AiPanel::tr("%1 KB").arg(bytes / 1024.0, 0, 'f', 1)
                                 : AiPanel::tr("%1 B").arg(bytes));
+    if (backgrounded)
+        parts << AiPanel::tr("Running in background");
     if (truncated)
         parts << QStringLiteral("…");
     trace.summary = parts.join(QStringLiteral(" · "));
@@ -195,6 +198,12 @@ ToolTraceText describeToolTrace(const QJsonObject &event)
                                            : AiPanel::tr("%1 B").arg(bytes));
     if (exitCode.isDouble())
         addDetail(AiPanel::tr("Exit code"), QString::number(exitCode.toInt()));
+    if (backgrounded) {
+        addDetail(AiPanel::tr("Status"), AiPanel::tr("Running in background"));
+        const QString taskId = event.value(QStringLiteral("task_id")).toString();
+        if (!taskId.isEmpty())
+            addDetail(AiPanel::tr("Background task"), taskId);
+    }
     if (!buildDir.isEmpty())
         addDetail(AiPanel::tr("Build directory"), buildDir);
     if (noTests)
@@ -1895,7 +1904,14 @@ void AiPanel::updateSessionDurationLabel()
     // While running, include this turn's elapsed time so the label is the session total, not the last snapshot
     if (m_running && m_runClock.isValid())
         totalMs += m_runClock.elapsed();
-    m_sessionDurationLabel->setText(tr("Total session time %1").arg(formatDuration(totalMs)));
+    QString text = tr("Total session time %1").arg(formatDuration(totalMs));
+    // Running usage should be visible too: hang the session's cumulative tokens on the label (hidden at 0)
+    const qint64 totalTokens = session
+        ? session->promptTokens + session->completionTokens
+        : 0;
+    if (totalTokens > 0)
+        text += QStringLiteral(" · ") + tr("tokens %1").arg(totalTokens);
+    m_sessionDurationLabel->setText(text);
 }
 
 QString AiPanel::lastRunDurationText() const
@@ -1983,6 +1999,8 @@ QString AiPanel::recordUsage(int promptTokens, int completionTokens, double cost
         m_store.markDirty();
         scheduleSave();
     }
+    // Live incremental reports while running also refresh the session time/usage label immediately
+    updateSessionDurationLabel();
 
     const qint64 total = totals.promptTokens + totals.completionTokens;
     QString text = tr("Session total: tokens %1 (input %2 / output %3)")
